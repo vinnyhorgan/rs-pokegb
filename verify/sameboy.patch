@@ -1,0 +1,351 @@
+diff --git a/Core/apu.c b/Core/apu.c
+index caa5451..14e1cbd 100644
+--- a/Core/apu.c
++++ b/Core/apu.c
+@@ -5,6 +5,11 @@
+ #include <errno.h>
+ #include <stdlib.h>
+ #include "gb.h"
++uint64_t GB_sb_apu_tick = 0;
++uint64_t GB_sb_hit[16] = {0};
++uint64_t GB_sb_apu_base = 0;
++uint64_t GB_sb_exec = 0;
++FILE *GB_sb_apu_log = NULL;
+ 
+ /* Band limited synthesis loosely based on: http://www.slack.net/~ant/bl-synth/ */
+ static int32_t band_limited_steps[GB_BAND_LIMITED_PHASES][GB_BAND_LIMITED_WIDTH];
+@@ -238,12 +243,20 @@ static void update_sample(GB_gameboy_t *gb, GB_channel_t index, int8_t value, un
+     
+     if (value == 0 && gb->apu.samples[index] == 0) return;
+     
++    int8_t sb_before = gb->apu.samples[index];
+     if (!GB_apu_is_DAC_enabled(gb, index)) {
+         value = gb->apu.samples[index];
+     }
+     else {
+         gb->apu.samples[index] = value;
+     }
++    if (GB_sb_apu_log && gb->apu.samples[index] != sb_before && gb->apu.samples[index] <= 15) {
++        static int8_t sb_last[4] = {0, 0, 0, 0};
++        if (sb_last[index] != gb->apu.samples[index]) {
++            sb_last[index] = gb->apu.samples[index];
++            fprintf(GB_sb_apu_log, "S %llu %u %u\n", (unsigned long long)(GB_sb_apu_base + ((int)cycles_offset < 0 ? 0 : cycles_offset)), (unsigned)index, (unsigned)gb->apu.samples[index]);
++        }
++    }
+ 
+     if (gb->apu_output.sample_rate) {
+         unsigned right_volume = 0;
+@@ -610,6 +623,7 @@ static void sweep_calculation_done(GB_gameboy_t *gb, unsigned cycles)
+         gb->apu.sweep_length_addend ^= 0x7FF;
+     }
+     if (gb->apu.shadow_sweep_sample_length + gb->apu.sweep_length_addend > 0x7FF && !(gb->io_registers[GB_IO_NR10] & 8)) {
++        GB_sb_hit[14]++;
+         gb->apu.is_active[GB_SQUARE_1] = false;
+         update_sample(gb, GB_SQUARE_1, 0, gb->apu.square_sweep_calculate_countdown * 2 - cycles);
+     }
+@@ -623,6 +637,7 @@ static void trigger_sweep_calculation(GB_gameboy_t *gb)
+             gb->apu.square_channels[GB_SQUARE_1].sample_length =
+             gb->apu.sweep_length_addend + gb->apu.shadow_sweep_sample_length + !!(gb->io_registers[GB_IO_NR10] & 0x8);
+             gb->apu.square_channels[GB_SQUARE_1].sample_length &= 0x7FF;
++            if (GB_sb_apu_log) fprintf(GB_sb_apu_log, "Q %llu 0 %u\n", (unsigned long long)GB_sb_apu_base, (unsigned)gb->apu.square_channels[GB_SQUARE_1].sample_length);
+         }
+         if (gb->apu.channel_1_restart_hold == 0) {
+             gb->apu.sweep_length_addend = gb->apu.square_channels[GB_SQUARE_1].sample_length;
+@@ -876,6 +891,7 @@ restart:;
+         while (cycles_left) {
+             cycles_left--;
+             if (--gb->apu.wave_channel.bugged_read_countdown == 0) {
++                GB_sb_hit[1]++;
+                     gb->apu.wave_channel.current_sample_byte =
+                 gb->io_registers[GB_IO_WAV_START + (gb->address_bus & 0xF)];
+                 if (gb->apu.is_active[GB_WAVE]) {
+@@ -903,6 +919,7 @@ restart:;
+                 GB_apu_run(gb, true);
+             }
+         }
++        GB_sb_apu_base = GB_sb_exec;
+         /* To align the square signal to 1MHz */
+         gb->apu.lf_div ^= cycles & 1;
+         gb->apu.noise_channel.alignment += cycles;
+@@ -1003,6 +1020,7 @@ restart:;
+             }
+         }
+         else if (gb->apu.wave_channel.enable && gb->apu.wave_channel.pulsed && gb->model <= GB_MODEL_CGB_E) {
++            GB_sb_hit[0]++;
+             uint16_t cycles_left = cycles;
+             while (unlikely(cycles_left > gb->apu.wave_channel.sample_countdown)) {
+                 cycles_left -= gb->apu.wave_channel.sample_countdown + 1;
+@@ -1063,6 +1081,8 @@ restart:;
+         }
+     }
+ 
++    GB_sb_exec += cycles;
++    GB_sb_apu_base = GB_sb_exec;
+     if (gb->apu_output.sample_rate) {
+         gb->apu_output.cycles_since_render += cycles;
+         gb->apu_output.sample_fraction += sample_fraction_multiply(gb, cycles);
+@@ -1178,6 +1198,7 @@ static noinline void nr10_write_glitch(GB_gameboy_t *gb, uint8_t value)
+             }
+             
+             if (should_zombie_step) {
++                GB_sb_hit[8]++;
+                 gb->apu.square_sweep_calculate_countdown--;
+                 if (gb->apu.square_sweep_calculate_countdown <= 1) {
+                     gb->apu.square_sweep_calculate_countdown = 0;
+@@ -1349,6 +1370,7 @@ static void prepare_noise_start(GB_gameboy_t *gb)
+         gb->apu.noise_channel.lfsr = 0;
+     }
+     if (instant_step) {
++        GB_sb_hit[15]++;
+         step_lfsr(gb, 0);
+     }
+ }
+@@ -1430,7 +1452,7 @@ static void nr43_write(GB_gameboy_t *gb, uint8_t new)
+     }
+     
+     /* Step LFSR */
+-    
++    if (GB_sb_apu_log) fprintf(GB_sb_apu_log, "N %llu %02x%02x %04x%u%u%u %04x %u%u\n", (unsigned long long)GB_sb_apu_base, (unsigned)old, (unsigned)new, (unsigned)effective_counter, old_bit, glitch_bit, new_bit, (unsigned)gb->apu.noise_channel.lfsr, (unsigned)gb->apu.is_active[GB_NOISE], (unsigned)gb->apu.noise_channel.current_volume);
+     if ((old_bit == new_bit && new_bit != glitch_bit) || force_glitch) {
+         /* Glitching write.  Has two categories,  both have  non-deterministic
+            variants. These are the most common variants of the two categories,
+@@ -1682,6 +1704,7 @@ static void nr43_write(GB_gameboy_t *gb, uint8_t new)
+ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+ {
+     GB_apu_run(gb, true);
++    if (GB_sb_apu_log) fprintf(GB_sb_apu_log, "W %llu %02x %02x\n", (unsigned long long)GB_sb_apu_base, (unsigned)reg, (unsigned)value);
+     if (!gb->apu.global_enable && reg != GB_IO_NR52 && reg < GB_IO_WAV_START && (GB_is_cgb(gb) ||
+                                                                                 (
+                                                                                 reg != GB_IO_NR11 &&
+@@ -1748,6 +1771,7 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+         /* Square channels */
+         case GB_IO_NR10: {
+             if (unlikely(gb->apu.square_sweep_calculate_countdown || gb->apu.square_sweep_calculate_countdown_reload_timer)) {
++                GB_sb_hit[7]++;
+                 nr10_write_glitch(gb, value);
+             }
+             bool old_negate = gb->io_registers[GB_IO_NR10] & 8;
+@@ -1784,6 +1808,7 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+                 update_sample(gb, index, 0, 0);
+             }
+             else if (gb->apu.is_active[index]) {
++                GB_sb_hit[11]++;
+                 nrx2_glitch(gb, &gb->apu.square_channels[index].current_volume,
+                             value, gb->io_registers[reg], &gb->apu.square_channels[index].volume_countdown,
+                             &gb->apu.square_channels[index].envelope_clock);
+@@ -1812,11 +1837,13 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+                      should change to the old length, but the current sample should not change. Because our write
+                      timing isn't accurate to the T-cycle, we hack around it by stepping the sample index backwards. */
+             if ((value & 0x80) == 0 && gb->apu.is_active[index] && (gb->io_registers[reg] & 0x7) == 7 && (value & 7) != 7) {
++                GB_sb_hit[5]++;
+                 /* On an AGB, as well as on CGB C and earlier (TODO: Tested: 0, B and C), it behaves slightly different on
+                    double speed. */
+                 if (gb->model == GB_MODEL_CGB_E || gb->model == GB_MODEL_CGB_D || gb->apu.square_channels[index].sample_countdown & 1) {
+                     if (gb->apu.square_channels[index].did_tick &&
+                         gb->apu.square_channels[index].sample_countdown >> 1 == (gb->apu.square_channels[index].sample_length ^ 0x7FF)) {
++                        GB_sb_hit[6]++;
+                         gb->apu.square_channels[index].current_sample_index--;
+                         gb->apu.square_channels[index].current_sample_index &= 7;
+                         gb->apu.square_channels[index].sample_surpressed = false;
+@@ -1920,6 +1947,7 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+                 !gb->apu.square_channels[index].length_enabled &&
+                 (gb->apu.div_divider & 1) &&
+                 gb->apu.square_channels[index].pulse_length) {
++                GB_sb_hit[13]++;
+                 gb->apu.square_channels[index].pulse_length--;
+                 if (gb->apu.square_channels[index].pulse_length == 0) {
+                     if (value & 0x80) {
+@@ -1943,9 +1971,11 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+                 if (gb->apu.is_active[GB_WAVE]) {
+                     // Todo: I assume this happens on pre-CGB models; test this with an audible test
+                     if (gb->apu.wave_channel.sample_countdown == 0 && gb->model <= GB_MODEL_CGB_E) {
++                        GB_sb_hit[2]++;
+                         gb->apu.wave_channel.current_sample_byte = gb->io_registers[GB_IO_WAV_START + (gb->pc & 0xF)];
+                     }
+                     else if (gb->apu.wave_channel.wave_form_just_read && gb->model <= GB_MODEL_CGB_C) {
++                        GB_sb_hit[3]++;
+                         gb->apu.wave_channel.current_sample_byte = gb->io_registers[GB_IO_WAV_START + (GB_IO_NR30 & 0xF)];
+                     }
+                 }
+@@ -1965,7 +1995,7 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+         case GB_IO_NR33:
+             gb->apu.wave_channel.sample_length &= ~0xFF;
+             gb->apu.wave_channel.sample_length |= value & 0xFF;
+-            if (gb->apu.wave_channel.bugged_read_countdown == 1) { // Just reloaded countdown
++            if (gb->apu.wave_channel.bugged_read_countdown == 1) { GB_sb_hit[9]++; // Just reloaded countdown
+                 /* TODO: not verified with a test ROM yet */
+                 gb->apu.wave_channel.sample_countdown = gb->apu.wave_channel.sample_length ^ 0x7FF;
+             }
+@@ -1980,6 +2010,7 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+                 if (!GB_is_cgb(gb) &&
+                     gb->apu.is_active[GB_WAVE] &&
+                     gb->apu.wave_channel.sample_countdown == 0) {
++                    GB_sb_hit[4]++;
+                     unsigned offset = ((gb->apu.wave_channel.current_sample_index + 1) >> 1) & 0xF;
+ 
+                     /* This glitch varies between models and even specific instances:
+@@ -2062,6 +2093,7 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+                 gb->apu.noise_counter_active = false;
+             }
+             else if (gb->apu.is_active[GB_NOISE]) {
++                GB_sb_hit[12]++;
+                 nrx2_glitch(gb, &gb->apu.noise_channel.current_volume,
+                             value, gb->io_registers[reg], &gb->apu.noise_channel.volume_countdown,
+                             &gb->apu.noise_channel.envelope_clock);
+@@ -2115,6 +2147,7 @@ void GB_apu_write(GB_gameboy_t *gb, uint8_t reg, uint8_t value)
+                 gb->apu.noise_channel.envelope_clock.locked = false;
+                 gb->apu.noise_channel.envelope_clock.clock = false;
+                 if (!GB_is_cgb(gb) && (gb->apu.noise_channel.alignment & 3) != 0) {
++                    GB_sb_hit[10]++;
+                     gb->apu.noise_channel.dmg_delayed_start = 6;
+                 }
+                 else {
+diff --git a/Core/timing.c b/Core/timing.c
+index 7aa4678..95a7fd6 100644
+--- a/Core/timing.c
++++ b/Core/timing.c
+@@ -257,11 +257,13 @@ void GB_set_internal_div_counter(GB_gameboy_t *gb, uint16_t value)
+     gb->div_counter = value;
+ }
+ 
++extern uint64_t GB_sb_apu_tick;
+ static void timers_run(GB_gameboy_t *gb, uint8_t cycles)
+ {
+     if (gb->stopped) {
+         if (GB_is_cgb(gb)) {
+             gb->apu.apu_cycles += 1 << !gb->cgb_double_speed;
++        GB_sb_apu_tick += 1 << !gb->cgb_double_speed;
+         }
+         gb->apu_output.sample_cycles += (gb->apu_output.sample_rate << !gb->cgb_double_speed) << 1;
+         return;
+@@ -277,6 +279,7 @@ static void timers_run(GB_gameboy_t *gb, uint8_t cycles)
+         advance_tima_state_machine(gb);
+         GB_set_internal_div_counter(gb, gb->div_counter + 4);
+         gb->apu.apu_cycles += 1 << !gb->cgb_double_speed;
++        GB_sb_apu_tick += 1 << !gb->cgb_double_speed;
+         gb->apu_output.sample_cycles += (gb->apu_output.sample_rate << !gb->cgb_double_speed) << 1;
+         GB_SLEEP(gb, div, 2, 4);
+         if (unlikely(gb->apu.pending_envelope_tick)) {
+diff --git a/Tester/main.c b/Tester/main.c
+index 3519687..bf8955d 100755
+--- a/Tester/main.c
++++ b/Tester/main.c
+@@ -123,6 +123,86 @@ static void handle_buttons(GB_gameboy_t *gb)
+ 
+ }
+ 
++static long vblcount = 0;
++static FILE *script = NULL; static long script_frame = -1; static char script_keys[64];
++
++extern FILE *GB_sb_apu_log;
++extern uint64_t GB_sb_hit[16];
++static FILE *sb_wav;
++static void sb_sample_cb(GB_gameboy_t *gb, GB_sample_t *s) { fwrite(s, 4, 1, sb_wav); }
++
++static uint64_t fnv(uint64_t h, const uint8_t *p, size_t n)
++{
++    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
++    return h;
++}
++#define FNV0 1469598103934665603ull
++
++/* rs-pokegb has no boot ROM, so its APU is fresh at $100.  Zero SameBoy's the
++   same way, otherwise the boot ding is still playing when the game starts. */
++static void sb_apu_reset(GB_gameboy_t *gb, uint16_t a)
++{
++    static int on = -1, done = 0;
++    if (on < 0) on = getenv("SB_APURESET") != NULL;
++    if (on && !done && a == 0x100) { done = 1; GB_write_memory(gb, 0xFF26, 0); }
++}
++
++/* Both emulators sample the machine at the top of Pokemon's v-blank handler,
++   which is a point they reach on the same instruction. */
++static void exec_cb(GB_gameboy_t *gb, uint16_t a, uint8_t op)
++{
++    sb_apu_reset(gb, a);
++    if (a != 0x2024) return;
++    vblcount++;
++
++    if (getenv("SB_HASH")) {
++        uint64_t h = FNV0;
++        for (int i = 0; i < 160 * 144; i++) {
++            uint32_t px = bitmap[i];
++            int r = (px >> 24) & 255, g = (px >> 16) & 255, b = (px >> 8) & 255, sh;
++            if (r > 200 && g > 200 && b > 200) sh = 0;
++            else if (r < 60 && g < 60 && b < 60) sh = 3;
++            else sh = (r + g + b) > 330 ? 1 : 2;
++            h = (h ^ (uint8_t)sh) * 1099511628211ull;
++        }
++        uint64_t th = fnv(FNV0, gb->vram, 0x2000);
++        uint64_t wh = fnv(FNV0, gb->ram, 0x2000);
++        uint64_t oh = fnv(FNV0, gb->oam, 160);
++        oh = fnv(oh, &gb->io_registers[GB_IO_SCY], 1);
++        oh = fnv(oh, &gb->io_registers[GB_IO_SCX], 1);
++        uint64_t rh = FNV0;
++        const int regs[] = {GB_IO_LCDC, GB_IO_SCY, GB_IO_SCX, GB_IO_BGP,
++                            GB_IO_OBP0, GB_IO_OBP1, GB_IO_WY, GB_IO_WX};
++        for (int j = 0; j < 8; j++) rh = fnv(rh, &gb->io_registers[regs[j]], 1);
++        uint64_t ah = fnv(FNV0, &gb->io_registers[GB_IO_NR10],
++                          GB_IO_WAV_END - GB_IO_NR10 + 1);
++        printf("P %ld %016llx\n", vblcount, (unsigned long long)ah);
++        printf("T %ld %016llx O %016llx R %016llx W %016llx\n", vblcount,
++               (unsigned long long)th, (unsigned long long)oh,
++               (unsigned long long)rh, (unsigned long long)wh);
++        printf("F %ld %016llx div %02x divc %04x rng %02x %02x\n", vblcount,
++               (unsigned long long)h, GB_read_memory(gb, 0xFF04), gb->div_counter,
++               gb->hram[0xffd3 - 0xff80], gb->hram[0xffd4 - 0xff80]);
++    }
++
++    static int init = 0;
++    if (!init) {
++        init = 1;
++        const char *e = getenv("SB_SCRIPT2");
++        if (e) {
++            script = fopen(e, "r");
++            if (script && fscanf(script, "%ld %63s", &script_frame, script_keys) != 2) script_frame = 1L << 40;
++        }
++    }
++    while (script && vblcount >= script_frame) {
++        const char *names = "DULRSTBA";
++        GB_key_t map[8] = {GB_KEY_DOWN, GB_KEY_UP, GB_KEY_LEFT, GB_KEY_RIGHT,
++                           GB_KEY_START, GB_KEY_SELECT, GB_KEY_B, GB_KEY_A};
++        for (int i = 0; i < 8; i++) GB_set_key_state(gb, map[i], strchr(script_keys, names[i]) != NULL);
++        if (fscanf(script, "%ld %63s", &script_frame, script_keys) != 2) script_frame = 1L << 40;
++    }
++}
++
+ static void vblank(GB_gameboy_t *gb, GB_vblank_type_t type)
+ {
+     /* Detect common crashes and stop the test early */
+@@ -426,8 +506,11 @@ int main(int argc, char **argv)
+         }
+         
+         GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
++        GB_set_execution_callback(&gb, exec_cb);
+         GB_set_pixels_output(&gb, &bitmap[0]);
+         GB_set_rgb_encode_callback(&gb, rgb_encode);
++        { const char *w = getenv("SB_WAV"); if (w) { sb_wav = fopen(w, "wb"); GB_set_sample_rate(&gb, 48000); GB_apu_set_sample_callback(&gb, sb_sample_cb); } }
++        { const char *w = getenv("SB_APU"); if (w) { GB_sb_apu_log = fopen(w, "w"); } }
+         GB_set_log_callback(&gb, log_callback);
+         GB_set_async_input_callback(&gb, async_input_callback);
+         GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
+@@ -498,7 +581,8 @@ int main(int argc, char **argv)
+         
+         /* Run emulation */
+         running = true;
+-        gb.turbo = gb.turbo_dont_skip = gb.disable_rendering = true;
++        if (getenv("SB_ZERO_RAM")) { memset(gb.ram, 0, gb.ram_size); memset(gb.hram, 0, sizeof(gb.hram)); }
++        gb.turbo = gb.turbo_dont_skip = true; gb.disable_rendering = getenv("SB_RENDER") == NULL;
+         frames = 0;
+         unsigned cycles = 0;
+         while (running) {
+@@ -532,6 +616,9 @@ int main(int argc, char **argv)
+     int wait_out;
+     while (wait(&wait_out) != -1);
+ #endif
++    if (getenv("SB_HITS")) {
++        for (unsigned i = 0; i < 16; i++) fprintf(stderr, "HIT %u %llu\n", i, (unsigned long long)GB_sb_hit[i]);
++    }
+     return 0;
+ }
+ 
