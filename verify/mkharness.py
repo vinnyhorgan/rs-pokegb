@@ -66,6 +66,14 @@ sub('''    fn apu_write(&mut self, addr: u16, value: u8) {
         let mut reg = addr as usize & 511;
         harness_apu_write(reg, value);''')
 
+# every LCDC bit-7 change, to line the LCD-off white flash up with SameBoy's
+sub("""                    if addr == 65344 && val & 128 != 0""",
+    """                    if addr == 65344 {
+                        harness_lcdc(self, val);
+                    }
+                    if addr == 65344 && val & 128 != 0""")
+
+
 s = ('#![allow(static_mut_refs)]\nuse std::io::Write;\n' + s
      + open(os.path.join(HERE, 'harness_tail.rs')).read())
 os.makedirs(os.path.dirname(OUT), exist_ok=True)

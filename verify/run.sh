@@ -31,13 +31,14 @@ ln -sf "$ROOT/rom.gb" "$WORK/rs/rom.gb"
 
 echo "== SameBoy, $FRAMES frames"
 ( cd "$WORK/sb" && SB_HASH=1 SB_RENDER=1 SB_APURESET=1 SB_ZERO_RAM=1 \
-    SB_SCRIPT2="$HERE/input.txt" SB_APU="$WORK/sb/apu.log" \
+    SB_SCRIPT2="$HERE/input.txt" SB_APU="$WORK/sb/apu.log" SB_LCD="$WORK/sb/lcd.log" \
     "$TESTER" --dmg --length "$SECONDS_ARG" rom.gb > state.txt 2>/dev/null )
 
 echo "== rs-pokegb, $FRAMES frames"
 # the state SameBoy's boot ROM leaves behind, which rs-pokegb never runs
 ( cd "$WORK/rs" && PG_DIV=0xBC9C PG_LCDC=0x91 PG_LY=144 PG_DOT=0 \
     PG_SCRIPT="$HERE/input.txt" PG_FRAMES="$FRAMES" PG_APU="$WORK/rs/apu.log" \
+    PG_LCD="$WORK/rs/lcd.log" \
     "$HERE/harness/target/release/harness" > state.txt 2>/dev/null )
 
 echo
@@ -46,6 +47,9 @@ python3 "$HERE/compare_state.py" "$WORK/sb/state.txt" "$WORK/rs/state.txt"
 echo
 echo "== cycle-stamped APU events"
 python3 "$HERE/compare_apu.py" "$WORK/sb/apu.log" "$WORK/rs/apu.log"
+echo
+echo "== the white flashes the frame hashes cannot see"
+python3 "$HERE/compare_lcd.py" "$WORK/sb/lcd.log" "$WORK/rs/lcd.log"
 
 if python3 -c "import numpy" 2>/dev/null; then
     echo

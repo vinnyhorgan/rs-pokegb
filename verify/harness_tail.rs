@@ -14,8 +14,10 @@ static mut SCRIPT: Vec<(String, String)> = Vec::new();
 static mut TICK: u64 = 0;
 static mut PREV: [u8; 4] = [0; 4];
 static mut APULOG: Option<std::io::BufWriter<std::fs::File>> = None;
+static mut LCDLOG: Option<std::io::BufWriter<std::fs::File>> = None;
 static mut WAV: Option<(rtrb::Consumer<f32>, std::fs::File)> = None;
 static mut OUT: Option<std::io::BufWriter<std::io::Stdout>> = None;
+static mut DUMP: Vec<i64> = Vec::new();
 
 // mirrors the log inside SameBoy's update_sample: the moment a channel's DAC
 // input changes, stamped with the 2 MHz APU tick it changed on
@@ -56,6 +58,20 @@ fn harness_nr43(gb: &Gb, old: u8, new: u8, counter: u16, ob: bool, gl: bool, nb:
             writeln!(f, "N {} {:02x}{:02x} {:04x}{}{}{} {:04x} {}{}", TICK, old, new, counter,
                 ob as u8, gl as u8, nb as u8, gb.apu.noise.lfsr, gb.apu.active[3] as u8,
                 gb.apu.noise.volume).unwrap();
+        }
+    }
+}
+
+// every change of LCDC bit 7, stamped like the APU events.  Pokemon turns the
+// LCD off while it builds a map, and a DMG shows a blank white panel for as
+// long as it stays off, so this is the flash you see walking into a building.
+fn harness_lcdc(gb: &Gb, val: u8) {
+    unsafe {
+        if let Some(f) = &mut LCDLOG {
+            if (gb.io[LCDC] ^ val) & 128 != 0 {
+                let tick = TICK + (gb.cycles.wrapping_sub(gb.apu.prev_cycles) as u64) / 2;
+                writeln!(f, "{} {}", tick, (val >> 7) & 1).unwrap();
+            }
         }
     }
 }
@@ -104,6 +120,17 @@ fn harness_step(gb: &mut Gb) {
             f.write_all(&buf).unwrap();
         }
 
+        if DUMP.contains(&FRAME) {
+            for y in 0..144 {
+                let row: String = (0..160)
+                    .map(|x| (b'0' + shade(gb.screen[y * 160 + x])) as char)
+                    .collect();
+                writeln!(out, "| {row}").unwrap();
+            }
+            writeln!(out, "+ frame {FRAME} map {:02x} y {} x {}", gb.work_ram[0x135e],
+                gb.work_ram[0x1361], gb.work_ram[0x1362]).unwrap();
+        }
+
         while IDX < SCRIPT.len() && FRAME >= NEXT {
             let cmd = SCRIPT[IDX].1.clone();
             let mut k = [false; 8];
@@ -120,6 +147,7 @@ fn harness_step(gb: &mut Gb) {
         if FRAME >= LIMIT {
             out.flush().unwrap();
             if let Some(f) = &mut APULOG { f.flush().unwrap(); }
+            if let Some(f) = &mut LCDLOG { f.flush().unwrap(); }
             std::process::exit(0);
         }
     }
@@ -135,12 +163,22 @@ fn main() {
             if !SCRIPT.is_empty() { NEXT = SCRIPT[0].0.parse().unwrap(); }
         }
         if let Ok(f) = std::env::var("PG_FRAMES") { LIMIT = f.parse().unwrap(); }
+        if let Ok(d) = std::env::var("PG_DUMP") {
+            DUMP = d.split(',').map(|v| v.parse().unwrap()).collect();
+        }
         if let Ok(p) = std::env::var("PG_APU") {
             APULOG = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
         }
+        if let Ok(p) = std::env::var("PG_LCD") {
+            LCDLOG = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+        }
     }
     let rom = std::fs::read("rom.gb").unwrap();
-    let mut gb = Gb::new(rom, vec![0; 32768]);
+    let extram = match std::env::var("PG_SAV") {
+        Ok(p) => std::fs::read(p).unwrap(),
+        Err(_) => vec![0; 32768],
+    };
+    let mut gb = Gb::new(rom, extram);
     // rs-pokegb has no boot ROM, so seed the state SameBoy's leaves behind
     let knob = |k: &str| std::env::var(k).ok().map(|v| {
         u32::from_str_radix(v.trim_start_matches("0x"), if v.starts_with("0x") { 16 } else { 10 }).unwrap()

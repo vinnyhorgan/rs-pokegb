@@ -200,6 +200,30 @@ index caa5451..14e1cbd 100644
                      gb->apu.noise_channel.dmg_delayed_start = 6;
                  }
                  else {
+diff --git a/Core/memory.c b/Core/memory.c
+index 79503de..7e5a83d 100644
+--- a/Core/memory.c
++++ b/Core/memory.c
+@@ -2,6 +2,8 @@
+ #include <stdbool.h>
+ #include <string.h>
+ #include "gb.h"
++extern uint64_t GB_sb_apu_tick;
++FILE *GB_sb_lcd_log = NULL;
+ 
+ typedef uint8_t read_function_t(GB_gameboy_t *gb, uint16_t addr);
+ typedef void write_function_t(GB_gameboy_t *gb, uint16_t addr, uint8_t value);
+@@ -1501,6 +1503,10 @@ static void write_high_memory(GB_gameboy_t *gb, uint16_t addr, uint8_t value)
+ 
+ 
+             case GB_IO_LCDC:
++                if (GB_sb_lcd_log && ((value ^ gb->io_registers[GB_IO_LCDC]) & GB_LCDC_ENABLE)) {
++                    fprintf(GB_sb_lcd_log, "%llu %u\n", (unsigned long long)GB_sb_apu_tick,
++                            (unsigned)!!(value & GB_LCDC_ENABLE));
++                }
+                 if ((value & GB_LCDC_ENABLE) && !(gb->io_registers[GB_IO_LCDC] & GB_LCDC_ENABLE)) {
+                     // LCD turned on
+                     if (gb->lcd_status_callback) {
 diff --git a/Core/timing.c b/Core/timing.c
 index 7aa4678..95a7fd6 100644
 --- a/Core/timing.c
@@ -227,10 +251,18 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..bf8955d 100755
+index 3519687..0be39f4 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
-@@ -123,6 +123,86 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -7,6 +7,7 @@
+ #include <time.h>
+ #include <assert.h>
+ #include <signal.h>
++#include <string.h>
+ #ifdef _WIN32
+ #include <direct.h>
+ #include <windows.h>
+@@ -123,6 +124,113 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
@@ -238,6 +270,7 @@ index 3519687..bf8955d 100755
 +static FILE *script = NULL; static long script_frame = -1; static char script_keys[64];
 +
 +extern FILE *GB_sb_apu_log;
++extern FILE *GB_sb_lcd_log;
 +extern uint64_t GB_sb_hit[16];
 +static FILE *sb_wav;
 +static void sb_sample_cb(GB_gameboy_t *gb, GB_sample_t *s) { fwrite(s, 4, 1, sb_wav); }
@@ -296,6 +329,32 @@ index 3519687..bf8955d 100755
 +               gb->hram[0xffd3 - 0xff80], gb->hram[0xffd4 - 0xff80]);
 +    }
 +
++    {
++        static const char *dump = (const char *)-1;
++        if (dump == (const char *)-1) dump = getenv("SB_DUMP");
++        if (dump) {
++            char needle[32];
++            snprintf(needle, sizeof(needle), ",%ld,", vblcount);
++            char haystack[512];
++            snprintf(haystack, sizeof(haystack), ",%s,", dump);
++            if (strstr(haystack, needle)) {
++                for (int y = 0; y < 144; y++) {
++                    putchar('|'); putchar(' ');
++                    for (int x = 0; x < 160; x++) {
++                        uint32_t px = bitmap[y * 160 + x];
++                        int r = (px >> 24) & 255, g = (px >> 16) & 255, b = (px >> 8) & 255, sh;
++                        if (r > 200 && g > 200 && b > 200) sh = 0;
++                        else if (r < 60 && g < 60 && b < 60) sh = 3;
++                        else sh = (r + g + b) > 330 ? 1 : 2;
++                        putchar('0' + sh);
++                    }
++                    putchar('\n');
++                }
++                printf("+ frame %ld\n", vblcount);
++            }
++        }
++    }
++
 +    static int init = 0;
 +    if (!init) {
 +        init = 1;
@@ -317,7 +376,7 @@ index 3519687..bf8955d 100755
  static void vblank(GB_gameboy_t *gb, GB_vblank_type_t type)
  {
      /* Detect common crashes and stop the test early */
-@@ -426,8 +506,11 @@ int main(int argc, char **argv)
+@@ -426,8 +534,12 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -326,10 +385,19 @@ index 3519687..bf8955d 100755
          GB_set_rgb_encode_callback(&gb, rgb_encode);
 +        { const char *w = getenv("SB_WAV"); if (w) { sb_wav = fopen(w, "wb"); GB_set_sample_rate(&gb, 48000); GB_apu_set_sample_callback(&gb, sb_sample_cb); } }
 +        { const char *w = getenv("SB_APU"); if (w) { GB_sb_apu_log = fopen(w, "w"); } }
++        { const char *w = getenv("SB_LCD"); if (w) { GB_sb_lcd_log = fopen(w, "w"); } }
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -498,7 +581,8 @@ int main(int argc, char **argv)
+@@ -438,6 +550,7 @@ int main(int argc, char **argv)
+             perror("Failed to load ROM");
+             exit(1);
+         }
++        { const char *v = getenv("SB_SAV"); if (v) GB_load_battery(&gb, v); }
+         
+         /* Game specific hacks for start attempt automations */
+         /* It's OK. No overflow is possible here. */
+@@ -498,7 +611,8 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -339,7 +407,7 @@ index 3519687..bf8955d 100755
          frames = 0;
          unsigned cycles = 0;
          while (running) {
-@@ -532,6 +616,9 @@ int main(int argc, char **argv)
+@@ -532,6 +646,9 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
