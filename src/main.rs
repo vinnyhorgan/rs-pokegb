@@ -1818,30 +1818,22 @@ impl Gb {
         }
     }
 
-    // Everything the APU forgets when it is powered off.
+    // Everything the APU forgets when it is powered off, which is everything
+    // except where the emulator has caught up to and the output mixer's state.
     fn apu_clear(&mut self) {
-        let a = &mut self.apu;
-        a.enabled = false;
-        a.lf_div = false;
-        a.divider = 0;
-        a.skip_div = 0;
-        a.samples = [0; 4];
-        a.active = [false; 4];
-        a.square = [Square::default(); 2];
-        a.wave = Wave::default();
-        a.noise = Noise::default();
-        a.sweep_countdown = 0;
-        a.sweep_calc_countdown = 0;
-        a.sweep_calc_reload = 0;
-        a.sweep_addend = 0;
-        a.sweep_shadow = 0;
-        a.sweep_completed_addend = 0;
-        a.unshifted_sweep = false;
-        a.sweep_instant_done = false;
-        a.restart_hold = 0;
-        a.noise_counting = false;
-        a.noise_background_counting = false;
-        a.noise_started_dac_off = false;
+        let old = std::mem::take(&mut self.apu);
+        self.apu = Apu {
+            prev_cycles: old.prev_cycles,
+            odd: old.odd,
+            sample_rate: old.sample_rate,
+            sample_cycles: old.sample_cycles,
+            sum: old.sum,
+            sum_count: old.sum_count,
+            highpass: old.highpass,
+            highpass_rate: old.highpass_rate,
+            out: old.out,
+            ..Default::default()
+        };
     }
 
     fn apu_power_on(&mut self) {
