@@ -995,7 +995,7 @@ impl Gb {
         match ch {
             0 => self.io[NR12] & 0xF8 != 0,
             1 => self.io[NR22] & 0xF8 != 0,
-            2 => self.io[NR30] & 0x80 != 0,
+            2 => self.apu.wave.enable, // not the register: NR30 clears this first
             _ => self.io[NR42] & 0xF8 != 0,
         }
     }
