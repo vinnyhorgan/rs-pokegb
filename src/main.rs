@@ -747,7 +747,7 @@ impl ApplicationHandler for App {
                         KeyCode::KeyA => 2,
                         KeyCode::KeyD => 3,
                         KeyCode::Enter => 4,
-                        KeyCode::Tab => 5,
+                        KeyCode::Backspace => 5,
                         KeyCode::KeyK => 6,
                         KeyCode::KeyJ => 7,
                         _ => return,
