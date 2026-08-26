@@ -26,6 +26,8 @@ P apu regs     8000/8000 frames identical
 
 1207631 of the 1207631 overlapping APU events are identical in kind, channel and value
 1207627 of those land on the same 2 MHz APU tick
+
+rendered audio: gain ratio 0.9992, waveform correlation 0.9894 over 37 s
 ```
 
 `verify/README.md` explains the two comparisons, accounts for every difference,

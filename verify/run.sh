@@ -46,3 +46,17 @@ python3 "$HERE/compare_state.py" "$WORK/sb/state.txt" "$WORK/rs/state.txt"
 echo
 echo "== cycle-stamped APU events"
 python3 "$HERE/compare_apu.py" "$WORK/sb/apu.log" "$WORK/rs/apu.log"
+
+if python3 -c "import numpy" 2>/dev/null; then
+    echo
+    echo "== rendered audio (first 40 s)"
+    ( cd "$WORK/sb" && SB_WAV="$WORK/sb/out.pcm" SB_APURESET=1 SB_ZERO_RAM=1 \
+        SB_SCRIPT2="$HERE/input.txt" "$TESTER" --dmg --length 40 rom.gb >/dev/null 2>&1 )
+    ( cd "$WORK/rs" && PG_DIV=0xBC9C PG_LCDC=0x91 PG_LY=144 PG_DOT=0 \
+        PG_SCRIPT="$HERE/input.txt" PG_FRAMES=2200 PG_WAV="$WORK/rs/out.pcm" \
+        "$HERE/harness/target/release/harness" >/dev/null 2>&1 )
+    python3 "$HERE/compare_audio.py" "$WORK/sb/out.pcm" "$WORK/rs/out.pcm"
+else
+    echo
+    echo "(numpy not installed: skipping the rendered-audio comparison)"
+fi

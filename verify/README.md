@@ -32,10 +32,16 @@ every change to a channel's DAC input (`S`), every CPU write to an APU register
 NR43's LFSR glitch together with the LFSR (`N`). This is the digital half of the
 APU — what the four DACs are fed, and when. It is compared tick for tick.
 
+**Rendered audio.** The event streams say nothing about NR50/NR51 mixing or the
+output filter, so `compare_audio.py` renders 40 seconds from both at 48 kHz,
+high-passes SameBoy's with the same one-pole filter rs-pokegb uses (the tester
+leaves its own off), aligns to the sample, and compares.
+
 The analog half of SameBoy's APU (band-limited resampling, DAC discharge, the
-`interference()` noise that calls `rand()`) is deliberately not compared and not
-implemented: it is a reconstruction of what a console's analog output stage does
-to the signal, not emulation of the Game Boy, and a `rand()` cannot be matched.
+`interference()` noise that calls `rand()`) is deliberately not implemented: it
+is a reconstruction of what a console's analog output stage does to the signal,
+not emulation of the Game Boy, and a `rand()` cannot be matched. That stage is
+the only reason the waveform correlation below is not 1.
 
 ## Results
 
@@ -49,6 +55,9 @@ P apu regs     8000/8000 frames identical
 
 1207631 of the 1207631 overlapping events are identical in kind, channel and value
 1207627 of those land on the same APU tick
+
+gain ratio rs-pokegb/SameBoy  0.9992
+waveform correlation          0.9894      (37.3 s)
 ```
 
 Every difference, and why:
