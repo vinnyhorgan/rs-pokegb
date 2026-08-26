@@ -1054,12 +1054,15 @@ impl Gb {
         let mut div = self.div();
         while self.apu.prev_cycles != target {
             self.apu.prev_cycles = self.apu.prev_cycles.wrapping_add(1);
-            let old = div;
-            div = div.wrapping_add(1);
             // The frame sequencer runs off DIV bit 12; both of its edges do work.
-            if old & 0x1000 != 0 && div & 0x1000 == 0 {
+            // The counter reaches the APU a machine cycle before the CPU can read
+            // it, so the edges land four T-cycles ahead of the register.
+            let old = div.wrapping_add(4);
+            div = div.wrapping_add(1);
+            let new = div.wrapping_add(4);
+            if old & 0x1000 != 0 && new & 0x1000 == 0 {
                 self.apu_div_event();
-            } else if old & 0x1000 == 0 && div & 0x1000 != 0 {
+            } else if old & 0x1000 == 0 && new & 0x1000 != 0 {
                 self.apu_div_secondary_event();
             }
             self.apu.odd = !self.apu.odd;
@@ -1842,7 +1845,7 @@ impl Gb {
     }
 
     fn apu_power_on(&mut self) {
-        let div = self.div();
+        let div = self.div().wrapping_add(4);
         self.apu_clear();
         self.apu.enabled = true;
         self.apu.lf_div = true;
