@@ -717,14 +717,14 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let key = match code {
-                        KeyCode::ArrowDown => 0,
-                        KeyCode::ArrowUp => 1,
-                        KeyCode::ArrowLeft => 2,
-                        KeyCode::ArrowRight => 3,
+                        KeyCode::KeyS => 0,
+                        KeyCode::KeyW => 1,
+                        KeyCode::KeyA => 2,
+                        KeyCode::KeyD => 3,
                         KeyCode::Enter => 4,
                         KeyCode::Tab => 5,
-                        KeyCode::KeyZ => 6,
-                        KeyCode::KeyX => 7,
+                        KeyCode::KeyK => 6,
+                        KeyCode::KeyJ => 7,
                         _ => return,
                     };
                     self.gb.keys[key] = event.state == ElementState::Pressed;
