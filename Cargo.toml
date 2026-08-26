@@ -1,0 +1,9 @@
+[package]
+name = "rs-pokegb"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+memmap2 = "0.9.11"
+pixels = "0.17"
+winit = "0.30"
