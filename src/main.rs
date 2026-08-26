@@ -718,6 +718,14 @@ impl ApplicationHandler for App {
 
             WindowEvent::ModifiersChanged(modifiers) => self.alt = modifiers.state().alt_key(),
 
+            // A key released while the window is unfocused never reaches us, so
+            // don't leave it stuck down.
+            WindowEvent::Focused(false) => {
+                self.gb.keys = [false; 8];
+                self.alt = false;
+                self.fast = false;
+            }
+
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if code == KeyCode::Enter && self.alt {
