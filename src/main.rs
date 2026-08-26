@@ -52,6 +52,7 @@ struct Gb {
     presented: bool,
     // down up left right start select b a
     keys: [bool; 8],
+    apu: Apu,
 }
 
 impl Gb {
@@ -77,6 +78,7 @@ impl Gb {
             screen: [0; 23040],
             presented: false,
             keys: [false; 8],
+            apu: Apu::default(),
         }
     }
 
@@ -167,6 +169,14 @@ impl Gb {
                 // just before it; a read sees that moment, and the rest of the cycle
                 // runs with whatever a write left behind.
                 self.ppu_run(self.cycles.wrapping_sub(4));
+
+                if (65296..=65343).contains(&addr) {
+                    // FF10-FF3F belong to the APU
+                    if write {
+                        self.apu_write(addr, val);
+                    }
+                    return self.apu_read(addr);
+                }
 
                 if write {
                     if addr == 65350 {
@@ -293,6 +303,7 @@ impl Gb {
     }
 
     fn ppu_run(&mut self, target: u16) {
+        self.apu_run(target);
         let div = self.div().wrapping_add(target.wrapping_sub(self.prev_cycles));
         self.set_div(div);
         while self.prev_cycles != target {
@@ -688,6 +699,7 @@ struct App {
     pixels: Option<Pixels<'static>>,
     alt: bool,
     fast: bool,
+    _audio: Option<cpal::Stream>,
 }
 
 impl ApplicationHandler for App {
@@ -757,8 +769,16 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
-                // Fast mode shows every fifth frame, so it runs 5x under vsync.
-                for _ in 0..if self.fast { 5 } else { 1 } {
+                // Audio paces the emulator: one frame for every frame's worth of
+                // room in the ring buffer.  Without audio, one per vsync.  Fast
+                // mode runs five and shows the last.
+                let mut frames = 1;
+                if self.fast {
+                    frames = 5;
+                } else if let Some(out) = &self.gb.apu.out {
+                    frames = out.slots() / (self.gb.apu.sample_rate as usize * 2 / 60);
+                }
+                for _ in 0..frames {
                     self.gb.run_until_present();
                 }
                 if let (Some(pixels), Some(window)) = (&mut self.pixels, &self.window) {
@@ -783,6 +803,554 @@ fn main() {
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { gb: Gb::new(rom, extram), window: None, pixels: None, alt: false, fast: false };
+    let mut gb = Gb::new(rom, extram);
+    let audio = audio_start(&mut gb.apu);
+    let mut app = App { gb, window: None, pixels: None, alt: false, fast: false, _audio: audio };
     event_loop.run_app(&mut app).unwrap();
+}
+
+// =============================================================================
+// Audio.  Adapted from SameBoy's Core/apu.c, keeping the parts of the DMG APU
+// that Pokémon Blue's sound engine exercises: the DIV-driven frame sequencer,
+// two pulse channels with sweep and envelope, the wave channel, the noise
+// channel with its 14-bit counter, NR50/NR51 mixing and the output high-pass
+// filter.  Everything below this line is the APU; above it, the emulator only
+// calls apu_run, apu_read and apu_write.
+// =============================================================================
+
+// io indices of FF10-FF3F
+const NR10: usize = 272;
+const NR11: usize = 273;
+const NR12: usize = 274;
+const NR13: usize = 275;
+const NR14: usize = 276;
+const NR21: usize = 278;
+const NR22: usize = 279;
+const NR23: usize = 280;
+const NR24: usize = 281;
+const NR30: usize = 282;
+const NR31: usize = 283;
+const NR32: usize = 284;
+const NR33: usize = 285;
+const NR34: usize = 286;
+const NR41: usize = 288;
+const NR42: usize = 289;
+const NR43: usize = 290;
+const NR44: usize = 291;
+const NR50: usize = 292;
+const NR51: usize = 293;
+const NR52: usize = 294;
+const WAVE: usize = 304;
+
+const DUTIES: [[u8; 8]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 0, 0, 0, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 0],
+];
+
+// Bits the CPU always reads back as 1, NR10 through NR52.
+const READ_MASK: [u8; 23] = [
+    0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF,
+    0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70,
+];
+
+const CLOCK: u32 = 4194304;
+
+#[derive(Default)]
+struct Pulse {
+    active: bool,
+    length_enabled: bool,
+    pulse_length: u16, // remaining 256 Hz ticks
+    volume: u8,
+    volume_countdown: u8,
+    sample_index: u8,
+    frequency: u16,
+    countdown: u16, // 2 MHz ticks until the next duty step
+}
+
+#[derive(Default)]
+struct Apu {
+    enabled: bool,
+    prev_cycles: u16,
+    odd: bool,    // the APU steps once per two T-cycles
+    divider: u8,  // counts 512 Hz DIV events; its bits pick the 256/128/64 Hz jobs
+    pulse: [Pulse; 2],
+    sweep_countdown: u8,
+    sweep_shadow: u16,
+    sweep_enabled: bool,
+    sweep_negated: bool,
+    wave_active: bool,
+    wave_length_enabled: bool,
+    wave_pulse_length: u16,
+    wave_shift: u8,
+    wave_countdown: u16,
+    wave_index: u8,
+    wave_byte: u8,
+    noise_active: bool,
+    noise_length_enabled: bool,
+    noise_pulse_length: u16,
+    noise_volume: u8,
+    noise_volume_countdown: u8,
+    noise_countdown: u16,
+    noise_counter: u16,
+    lfsr: u16,
+    samples: [u8; 4], // what each channel feeds its DAC, 0..15
+    // output
+    sample_rate: u32,
+    sample_cycles: u32,
+    sum: [f32; 2],
+    sum_count: u32,
+    highpass: [f32; 2],
+    highpass_rate: f32,
+    out: Option<rtrb::Producer<f32>>,
+}
+
+impl Gb {
+    fn apu_dac(&self, ch: usize) -> bool {
+        match ch {
+            0 => self.io[NR12] & 0xF8 != 0,
+            1 => self.io[NR12 + 5] & 0xF8 != 0,
+            2 => self.io[NR30] & 0x80 != 0,
+            _ => self.io[NR42] & 0xF8 != 0,
+        }
+    }
+
+    fn apu_run(&mut self, target: u16) {
+        let mut div = self.div();
+        while self.apu.prev_cycles != target {
+            self.apu.prev_cycles = self.apu.prev_cycles.wrapping_add(1);
+            let old = div;
+            div = div.wrapping_add(1);
+            // The frame sequencer is DIV bit 4 falling.
+            if old & 0x1000 != 0 && div & 0x1000 == 0 {
+                self.apu_div_event();
+            }
+            self.apu.odd = !self.apu.odd;
+            if self.apu.odd {
+                self.apu_tick();
+            }
+            if self.apu.sample_rate != 0 {
+                self.apu_output();
+            }
+        }
+    }
+
+    // One 2 MHz APU step.
+    fn apu_tick(&mut self) {
+        if !self.apu.enabled {
+            return;
+        }
+        for i in 0..2 {
+            let p = &mut self.apu.pulse[i];
+            if p.active {
+                p.countdown -= 1;
+                if p.countdown == 0 {
+                    p.countdown = (2048 - p.frequency) * 2;
+                    p.sample_index = (p.sample_index + 1) & 7;
+                }
+                let duty = (self.io[NR11 + 5 * i] >> 6) as usize;
+                self.apu.samples[i] = if DUTIES[duty][p.sample_index as usize] != 0 { p.volume } else { 0 };
+            }
+        }
+
+        if self.apu.wave_active {
+            self.apu.wave_countdown -= 1;
+            if self.apu.wave_countdown == 0 {
+                let frequency = self.io[NR33] as u16 | (self.io[NR34] as u16 & 7) << 8;
+                self.apu.wave_countdown = 2048 - frequency;
+                self.apu.wave_index = (self.apu.wave_index + 1) & 31;
+                self.apu.wave_byte = self.io[WAVE + (self.apu.wave_index >> 1) as usize];
+            }
+            let nibble = if self.apu.wave_index & 1 != 0 { self.apu.wave_byte & 0xF } else { self.apu.wave_byte >> 4 };
+            self.apu.samples[2] = nibble >> self.apu.wave_shift;
+        }
+
+        // A free-running 14-bit counter; the LFSR steps when its selected bit rises.
+        let divisor = ((self.io[NR43] & 7) as u16) << 2;
+        self.apu.noise_countdown -= 1;
+        if self.apu.noise_countdown == 0 {
+            self.apu.noise_countdown = if divisor == 0 { 2 } else { divisor };
+            let mask = 1 << (self.io[NR43] >> 4);
+            let old_bit = self.apu.noise_counter & mask;
+            self.apu.noise_counter = (self.apu.noise_counter + 1) & 0x3FFF;
+            if old_bit == 0 && self.apu.noise_counter & mask != 0 && self.apu.noise_active {
+                let high = (self.apu.lfsr ^ (self.apu.lfsr >> 1) ^ 1) & 1;
+                let high_mask = if self.io[NR43] & 8 != 0 { 0x4040 } else { 0x4000 };
+                self.apu.lfsr >>= 1;
+                if high != 0 {
+                    self.apu.lfsr |= high_mask;
+                } else {
+                    self.apu.lfsr &= !high_mask;
+                }
+            }
+        }
+        if self.apu.noise_active {
+            self.apu.samples[3] = if self.apu.lfsr & 1 != 0 { self.apu.noise_volume } else { 0 };
+        }
+    }
+
+    // Mix the four DACs like SameBoy does, average over each output sample,
+    // high-pass, and hand it to the audio thread.
+    fn apu_output(&mut self) {
+        let nr50 = self.io[NR50];
+        for ch in 0..4 {
+            if self.apu_dac(ch) {
+                let level = 15 - 2 * self.apu.samples[ch] as i32;
+                if self.io[NR51] & (0x10 << ch) != 0 {
+                    self.apu.sum[0] += (level * ((nr50 >> 4 & 7) as i32 + 1)) as f32;
+                }
+                if self.io[NR51] & (1 << ch) != 0 {
+                    self.apu.sum[1] += (level * ((nr50 & 7) as i32 + 1)) as f32;
+                }
+            }
+        }
+        self.apu.sum_count += 1;
+        self.apu.sample_cycles += self.apu.sample_rate;
+        if self.apu.sample_cycles >= CLOCK {
+            self.apu.sample_cycles -= CLOCK;
+            for side in 0..2 {
+                let level = self.apu.sum[side] / self.apu.sum_count as f32 / (15.0 * 8.0 * 8.0);
+                let filtered = level - self.apu.highpass[side];
+                self.apu.highpass[side] = level - (level - self.apu.highpass[side]) * self.apu.highpass_rate;
+                if let Some(out) = &mut self.apu.out {
+                    let _ = out.push(filtered); // full means fast mode: drop
+                }
+            }
+            self.apu.sum = [0.0; 2];
+            self.apu.sum_count = 0;
+        }
+    }
+
+    // The 512 Hz frame sequencer: length at 256 Hz, sweep at 128 Hz, envelope at 64 Hz.
+    fn apu_div_event(&mut self) {
+        if !self.apu.enabled {
+            return;
+        }
+        self.apu.divider = self.apu.divider.wrapping_add(1);
+
+        if self.apu.divider & 7 == 7 {
+            for i in 0..2 {
+                let nrx2 = self.io[NR12 + 5 * i];
+                let p = &mut self.apu.pulse[i];
+                Gb::apu_envelope(nrx2, &mut p.volume, &mut p.volume_countdown);
+            }
+            let nr42 = self.io[NR42];
+            Gb::apu_envelope(nr42, &mut self.apu.noise_volume, &mut self.apu.noise_volume_countdown);
+        }
+
+        if self.apu.divider & 1 == 1 {
+            for i in 0..2 {
+                let p = &mut self.apu.pulse[i];
+                if p.length_enabled && p.pulse_length > 0 {
+                    p.pulse_length -= 1;
+                    if p.pulse_length == 0 {
+                        p.active = false;
+                        self.apu.samples[i] = 0;
+                    }
+                }
+            }
+            if self.apu.wave_length_enabled && self.apu.wave_pulse_length > 0 {
+                self.apu.wave_pulse_length -= 1;
+                if self.apu.wave_pulse_length == 0 {
+                    self.apu.wave_active = false;
+                    self.apu.samples[2] = 0;
+                }
+            }
+            if self.apu.noise_length_enabled && self.apu.noise_pulse_length > 0 {
+                self.apu.noise_pulse_length -= 1;
+                if self.apu.noise_pulse_length == 0 {
+                    self.apu.noise_active = false;
+                    self.apu.samples[3] = 0;
+                }
+            }
+        }
+
+        if self.apu.divider & 3 == 3 {
+            self.apu.sweep_countdown -= 1;
+            if self.apu.sweep_countdown == 0 {
+                let period = self.io[NR10] >> 4 & 7;
+                self.apu.sweep_countdown = if period == 0 { 8 } else { period };
+                if self.apu.sweep_enabled && period != 0 {
+                    let new = self.apu_sweep_calculate();
+                    if new <= 2047 && self.io[NR10] & 7 != 0 {
+                        self.apu.pulse[0].frequency = new;
+                        self.apu.sweep_shadow = new;
+                        self.apu_sweep_calculate();
+                    }
+                }
+            }
+        }
+    }
+
+    fn apu_envelope(nrx2: u8, volume: &mut u8, countdown: &mut u8) {
+        if nrx2 & 7 == 0 {
+            return;
+        }
+        *countdown = countdown.wrapping_sub(1) & 7;
+        if *countdown == 0 {
+            *countdown = nrx2 & 7;
+            if nrx2 & 8 != 0 && *volume < 15 {
+                *volume += 1;
+            } else if nrx2 & 8 == 0 && *volume > 0 {
+                *volume -= 1;
+            }
+        }
+    }
+
+    // Returns the new frequency; above 2047 also silences the channel.
+    fn apu_sweep_calculate(&mut self) -> u16 {
+        let delta = self.apu.sweep_shadow >> (self.io[NR10] & 7);
+        let new = if self.io[NR10] & 8 != 0 {
+            self.apu.sweep_negated = true;
+            self.apu.sweep_shadow.wrapping_sub(delta)
+        } else {
+            self.apu.sweep_shadow + delta
+        };
+        if new > 2047 {
+            self.apu.pulse[0].active = false;
+            self.apu.samples[0] = 0;
+        }
+        new
+    }
+
+    fn apu_read(&self, addr: u16) -> u8 {
+        let reg = addr as usize & 511;
+        if reg == NR52 {
+            let mut value = if self.apu.enabled { 0xF0 } else { 0x70 };
+            value |= self.apu.pulse[0].active as u8;
+            value |= (self.apu.pulse[1].active as u8) << 1;
+            value |= (self.apu.wave_active as u8) << 2;
+            value |= (self.apu.noise_active as u8) << 3;
+            return value;
+        }
+        if reg >= WAVE {
+            // The CPU can only see wave RAM while the channel is not using it.
+            return if self.apu.wave_active { 0xFF } else { self.io[reg] };
+        }
+        if reg > NR52 {
+            return 0xFF;
+        }
+        self.io[reg] | READ_MASK[reg - NR10]
+    }
+
+    fn apu_write(&mut self, addr: u16, value: u8) {
+        let reg = addr as usize & 511;
+        // Off, only NR52 and the DMG's length counters listen.
+        if !self.apu.enabled && reg != NR52 && reg < WAVE && reg != NR11 && reg != NR21 && reg != NR31 && reg != NR41 {
+            return;
+        }
+        if reg >= WAVE {
+            if !self.apu.wave_active {
+                self.io[reg] = value;
+            }
+            return;
+        }
+        let ch = (reg - NR10) / 5;
+        match reg {
+            NR52 => {
+                if value & 0x80 != 0 && !self.apu.enabled {
+                    // Power on restarts the sequencer and the channels; the DMG
+                    // keeps its length counters.
+                    self.apu.enabled = true;
+                    self.apu.divider = 0;
+                    for i in 0..2 {
+                        self.apu.pulse[i] = Pulse { pulse_length: self.apu.pulse[i].pulse_length, ..Default::default() };
+                    }
+                    self.apu.sweep_countdown = 8;
+                    self.apu.wave_active = false;
+                    self.apu.wave_shift = 4;
+                    self.apu.noise_active = false;
+                    self.apu.noise_countdown = 2;
+                    self.apu.lfsr = 0;
+                    self.apu.samples = [0; 4];
+                } else if value & 0x80 == 0 && self.apu.enabled {
+                    self.apu.enabled = false;
+                    for i in 0..2 {
+                        self.apu.pulse[i].active = false;
+                    }
+                    self.apu.wave_active = false;
+                    self.apu.noise_active = false;
+                    self.apu.samples = [0; 4];
+                    for r in NR10..NR52 {
+                        self.io[r] = 0;
+                    }
+                }
+            }
+
+            NR10 => {
+                // Clearing negate after a negated sweep calculation kills the channel.
+                if self.apu.sweep_negated && value & 8 == 0 {
+                    self.apu.pulse[0].active = false;
+                    self.apu.samples[0] = 0;
+                }
+            }
+
+            NR11 | NR21 => {
+                self.apu.pulse[ch].pulse_length = 64 - (value & 0x3F) as u16;
+                if !self.apu.enabled {
+                    self.io[reg] = value & 0x3F;
+                    return;
+                }
+            }
+
+            NR12 | NR22 => {
+                if value & 0xF8 == 0 {
+                    // DAC off
+                    self.apu.pulse[ch].active = false;
+                    self.apu.samples[ch] = 0;
+                }
+            }
+
+            NR13 | NR23 => {
+                self.apu.pulse[ch].frequency = self.apu.pulse[ch].frequency & 0x700 | value as u16;
+            }
+
+            NR14 | NR24 => {
+                let nrx2 = self.io[reg - 2];
+                let p = &mut self.apu.pulse[ch];
+                p.frequency = p.frequency & 0xFF | (value as u16 & 7) << 8;
+                let frequency = p.frequency;
+                if value & 0x80 != 0 {
+                    // Restart; the duty position is deliberately kept.
+                    p.countdown = (2048 - frequency) * 2 + 3;
+                    p.volume = nrx2 >> 4;
+                    p.volume_countdown = nrx2 & 7;
+                    if nrx2 & 0xF8 != 0 {
+                        p.active = true;
+                    }
+                    if p.pulse_length == 0 {
+                        p.pulse_length = 64;
+                        p.length_enabled = false;
+                    }
+                    if ch == 0 {
+                        let nr10 = self.io[NR10];
+                        self.apu.sweep_shadow = frequency;
+                        self.apu.sweep_negated = false;
+                        self.apu.sweep_countdown = if nr10 >> 4 & 7 == 0 { 8 } else { nr10 >> 4 & 7 };
+                        self.apu.sweep_enabled = nr10 & 0x77 != 0;
+                        if nr10 & 7 != 0 {
+                            self.apu_sweep_calculate();
+                        }
+                    }
+                }
+                self.apu_length_enable(ch, value);
+            }
+
+            NR30 => {
+                if value & 0x80 == 0 {
+                    self.apu.wave_active = false;
+                    self.apu.samples[2] = 0;
+                }
+            }
+
+            NR31 => self.apu.wave_pulse_length = 256 - value as u16,
+
+            NR32 => self.apu.wave_shift = [4, 0, 1, 2][(value >> 5 & 3) as usize],
+
+            NR34 => {
+                if value & 0x80 != 0 {
+                    let frequency = self.io[NR33] as u16 | (value as u16 & 7) << 8;
+                    self.apu.wave_index = 0;
+                    self.apu.wave_countdown = 2048 - frequency + 3;
+                    if self.io[NR30] & 0x80 != 0 {
+                        self.apu.wave_active = true;
+                    }
+                    if self.apu.wave_pulse_length == 0 {
+                        self.apu.wave_pulse_length = 256;
+                        self.apu.wave_length_enabled = false;
+                    }
+                }
+                self.apu_length_enable(2, value);
+            }
+
+            NR41 => self.apu.noise_pulse_length = 64 - (value & 0x3F) as u16,
+
+            NR42 => {
+                if value & 0xF8 == 0 {
+                    self.apu.noise_active = false;
+                    self.apu.samples[3] = 0;
+                }
+            }
+
+            NR44 => {
+                if value & 0x80 != 0 {
+                    let nr42 = self.io[NR42];
+                    self.apu.lfsr = 0;
+                    self.apu.noise_volume = nr42 >> 4;
+                    self.apu.noise_volume_countdown = nr42 & 7;
+                    if nr42 & 0xF8 != 0 {
+                        self.apu.noise_active = true;
+                    }
+                    if self.apu.noise_pulse_length == 0 {
+                        self.apu.noise_pulse_length = 64;
+                        self.apu.noise_length_enabled = false;
+                    }
+                }
+                self.apu_length_enable(3, value);
+            }
+
+            _ => {}
+        }
+        self.io[reg] = value;
+    }
+
+    // NRx4 bit 6.  Enabling the length counter in the first half of a 256 Hz
+    // period clocks it once immediately.
+    fn apu_length_enable(&mut self, ch: usize, value: u8) {
+        let first_half = self.apu.divider & 1 == 1;
+        let apu = &mut self.apu;
+        let (enabled, length, active) = match ch {
+            0 | 1 => {
+                let p = &mut apu.pulse[ch];
+                (&mut p.length_enabled, &mut p.pulse_length, &mut p.active)
+            }
+            2 => (&mut apu.wave_length_enabled, &mut apu.wave_pulse_length, &mut apu.wave_active),
+            _ => (&mut apu.noise_length_enabled, &mut apu.noise_pulse_length, &mut apu.noise_active),
+        };
+        if value & 0x40 != 0 && !*enabled && first_half && *length > 0 {
+            *length -= 1;
+            if *length == 0 {
+                if value & 0x80 != 0 {
+                    *length = if ch == 2 { 255 } else { 63 };
+                } else {
+                    *active = false;
+                    apu.samples[ch] = 0;
+                }
+            }
+        }
+        *enabled = value & 0x40 != 0;
+    }
+}
+
+// Opens the default output device and hands the APU a ring buffer feeding it.
+fn audio_start(apu: &mut Apu) -> Option<cpal::Stream> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let device = cpal::default_host().default_output_device()?;
+    let config = device.supported_output_configs().ok()?.find(|c| c.sample_format() == cpal::SampleFormat::F32)?;
+    let rate = 48000.clamp(config.min_sample_rate(), config.max_sample_rate());
+    let config = config.with_sample_rate(rate);
+    let channels = config.channels() as usize;
+    let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(rate as usize / 5);
+    let stream = device
+        .build_output_stream(
+            config.into(),
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                for frame in data.chunks_mut(channels) {
+                    let left = consumer.pop().unwrap_or(0.0);
+                    let right = consumer.pop().unwrap_or(0.0);
+                    for (i, s) in frame.iter_mut().enumerate() {
+                        *s = if i % 2 == 0 { left } else { right };
+                    }
+                }
+            },
+            |err| eprintln!("audio: {err}"),
+            None,
+        )
+        .ok()?;
+    stream.play().ok()?;
+    apu.sample_rate = rate;
+    apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / rate as f64) as f32;
+    apu.out = Some(producer);
+    Some(stream)
 }
