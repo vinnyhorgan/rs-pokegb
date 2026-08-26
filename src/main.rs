@@ -7,7 +7,7 @@ use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 const F_MASK: [u8; 4] = [128, 128, 16, 16];
 
@@ -686,6 +686,7 @@ struct App {
     gb: Gb,
     window: Option<Arc<Window>>,
     pixels: Option<Pixels<'static>>,
+    alt: bool,
 }
 
 impl ApplicationHandler for App {
@@ -714,8 +715,19 @@ impl ApplicationHandler for App {
                 }
             }
 
+            WindowEvent::ModifiersChanged(modifiers) => self.alt = modifiers.state().alt_key(),
+
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if code == KeyCode::Enter && self.alt {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            if let Some(window) = &self.window {
+                                let full = window.fullscreen().is_none();
+                                window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+                            }
+                        }
+                        return;
+                    }
                     let key = match code {
                         KeyCode::KeyS => 0,
                         KeyCode::KeyW => 1,
@@ -755,6 +767,6 @@ fn main() {
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { gb: Gb::new(rom, extram), window: None, pixels: None };
+    let mut app = App { gb: Gb::new(rom, extram), window: None, pixels: None, alt: false };
     event_loop.run_app(&mut app).unwrap();
 }
