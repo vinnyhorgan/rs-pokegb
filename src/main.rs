@@ -1503,7 +1503,7 @@ impl Gb {
                     s.env.locked = false;
                     s.env.clock = false;
                     // Restarting a channel that already plays starts it 2 ticks earlier.
-                    let delay = if was_active { 4 } else { 6 } - lf_div as u16;
+                    let delay = (if was_active { 4 } else { 6 }) - lf_div as u16;
                     s.countdown = (s.frequency ^ 0x7FF) * 2 + delay;
                     s.volume = nrx2 >> 4;
                     // The volume change lands instantly, on the sound already playing;
@@ -1530,7 +1530,7 @@ impl Gb {
                             // With a nonzero shift the overflow check runs on trigger too.
                             self.apu.sweep_calc_countdown = nr10 & 7;
                             self.apu.sweep_calc_reload =
-                                if lf_div { 2 } else { 3 } + !was_active as u8;
+                                (if lf_div { 2 } else { 3 }) + !was_active as u8;
                             self.apu.unshifted_sweep = false;
                             self.apu.sweep_addend = self.apu.square[0].frequency >> (nr10 & 7);
                         } else {
