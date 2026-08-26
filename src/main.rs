@@ -44,6 +44,7 @@ struct Gb {
     ime: bool,
     halt: bool,
     blank_frame: bool,
+    since_present: u32,
     ppu_dot: u16,
     window_on: bool,
     window_x: u8,
@@ -74,6 +75,7 @@ impl Gb {
             ime: false,
             halt: false,
             blank_frame: false,
+            since_present: 0,
             ppu_dot: 0,
             window_on: false,
             window_x: 0,
@@ -132,8 +134,15 @@ impl Gb {
     }
 
     fn present(&mut self) {
+        // A DMG's panel is only driven while the LCD is on, and the PPU throws
+        // the first frame away after it is switched back on.  Both show as a
+        // blank white screen rather than as whatever was drawn last.
+        if self.blank_frame || self.io[LCDC] & 128 == 0 {
+            self.frame_buffer = [0xffffffff; 23040];
+        }
         self.screen = self.frame_buffer;
         self.presented = true;
+        self.since_present = 0;
     }
 
     fn mem8(&mut self, addr: u16, val: u8, write: bool) -> u8 {
@@ -193,15 +202,14 @@ impl Gb {
                             self.cycles = self.cycles.wrapping_sub(4);
                         }
                     }
-                    if addr == 65344 {
-                        if val & 128 == 0 {
-                            // LCD off: the screen goes blank
-                            self.frame_buffer = [0xffffffff; 23040];
+                    if addr == 65344 && val & 128 != 0 && self.io[LCDC] & 128 == 0 {
+                        // Switching the LCD back on: the panel stays blank for the
+                        // first frame the PPU draws.  If the off period ran past a
+                        // frame boundary the screen owes one blank frame first.
+                        if self.since_present > 10 * 456 {
                             self.present();
-                        } else if self.io[LCDC] & 128 == 0 {
-                            // switching it back on leaves the first frame blank on a DMG
-                            self.blank_frame = true;
                         }
+                        self.blank_frame = true;
                     }
                     if (65351..=65353).contains(&addr) {
                         // A palette write reaches the LCD a dot before it reaches the
@@ -341,7 +349,6 @@ impl Gb {
                     let y_offset = if is_window { self.window_line } else { ly.wrapping_add(scy) };
                     self.window_x = self.window_x.wrapping_add(is_window as u8);
                     let map = if lcdc & (if is_window { 64 } else { 8 }) != 0 { 7 } else { 6 };
-                    if !self.blank_frame {
                     let tile = self.video_ram[map << 10 | (y_offset as usize / 8 * 32 + x_offset as usize / 8)];
                     let mut palette_index = 0;
                     let mut color = self.get_color(
@@ -383,7 +390,6 @@ impl Gb {
 
                     self.frame_buffer[ly as usize * 160 + x as usize] =
                         PALETTE[((self.io[327 + palette_index] >> (2 * color)) as usize % 4 + palette_index * 4) & 7];
-                    }
                 }
 
                 // LY moves on a few dots before the line actually ends, so a poll that
@@ -408,7 +414,13 @@ impl Gb {
                 self.ppu_dot = 0;
                 self.window_on = false;
                 self.window_line = 255;
+                // The blank panel is still refreshed on the same cadence a drawn
+                // frame would be, so the window keeps its pace with the LCD off.
+                if self.since_present >= 70224 {
+                    self.present();
+                }
             }
+            self.since_present += 1;
             self.prev_cycles = self.prev_cycles.wrapping_add(1);
         }
     }
