@@ -45,6 +45,9 @@ struct Gb {
     halt: bool,
     blank_frame: bool,
     ppu_dot: u16,
+    window_on: bool,
+    window_x: u8,
+    window_line: u8,
     prev_cycles: u16,
     cycles: u16,
     frame_buffer: [u32; 23040],
@@ -72,6 +75,9 @@ impl Gb {
             halt: false,
             blank_frame: false,
             ppu_dot: 0,
+            window_on: false,
+            window_x: 0,
+            window_line: 255,
             prev_cycles: 0,
             cycles: 0,
             frame_buffer: [0; 23040],
@@ -314,14 +320,28 @@ impl Gb {
                 // during h-blank, which moves the line after the one being drawn.
                 self.ppu_dot += 1;
                 let ly = self.io[LY];
-                if self.ppu_dot >= 92 && self.ppu_dot < 252 && ly < 144 && !self.blank_frame {
+                if self.ppu_dot >= 92 && self.ppu_dot < 252 && ly < 144 {
                     let x = (self.ppu_dot - 92) as u8;
                     let lcdc = self.io[LCDC];
                     let (scy, scx, wy, wx) = (self.io[322], self.io[323], self.io[330], self.io[331]);
-                    let is_window = lcdc & 32 != 0 && ly >= wy && x as i32 >= wx as i32 - 7;
-                    let x_offset = if is_window { x.wrapping_sub(wx).wrapping_add(7) } else { x.wrapping_add(scx) };
-                    let y_offset = if is_window { ly.wrapping_sub(wy) } else { ly.wrapping_add(scy) };
+
+                    // The window takes over the moment WX matches, and keeps its own
+                    // pixel and line counters from there on.  The line counter only
+                    // moves on the lines where that actually happened: Pokemon slides
+                    // a picture in by lowering WX mid-frame, which leaves the line the
+                    // write lands on without a match, and every line after it a row
+                    // behind.
+                    if !self.window_on && lcdc & 32 != 0 && ly >= wy && x.wrapping_add(7) == wx {
+                        self.window_on = true;
+                        self.window_x = 0;
+                        self.window_line = self.window_line.wrapping_add(1);
+                    }
+                    let is_window = self.window_on;
+                    let x_offset = if is_window { self.window_x } else { x.wrapping_add(scx) };
+                    let y_offset = if is_window { self.window_line } else { ly.wrapping_add(scy) };
+                    self.window_x = self.window_x.wrapping_add(is_window as u8);
                     let map = if lcdc & (if is_window { 64 } else { 8 }) != 0 { 7 } else { 6 };
+                    if !self.blank_frame {
                     let tile = self.video_ram[map << 10 | (y_offset as usize / 8 * 32 + x_offset as usize / 8)];
                     let mut palette_index = 0;
                     let mut color = self.get_color(
@@ -363,6 +383,7 @@ impl Gb {
 
                     self.frame_buffer[ly as usize * 160 + x as usize] =
                         PALETTE[((self.io[327 + palette_index] >> (2 * color)) as usize % 4 + palette_index * 4) & 7];
+                    }
                 }
 
                 // LY moves on a few dots before the line actually ends, so a poll that
@@ -376,13 +397,17 @@ impl Gb {
                         self.io[IF] |= 1;
                         self.present();
                         self.blank_frame = false;
+                        self.window_line = 255;
                     }
 
+                    self.window_on = false;
                     self.ppu_dot = 0;
                 }
             } else {
                 self.io[LY] = 0;
                 self.ppu_dot = 0;
+                self.window_on = false;
+                self.window_line = 255;
             }
             self.prev_cycles = self.prev_cycles.wrapping_add(1);
         }
