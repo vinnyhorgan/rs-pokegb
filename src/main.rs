@@ -687,6 +687,7 @@ struct App {
     window: Option<Arc<Window>>,
     pixels: Option<Pixels<'static>>,
     alt: bool,
+    fast: bool,
 }
 
 impl ApplicationHandler for App {
@@ -728,6 +729,10 @@ impl ApplicationHandler for App {
                         }
                         return;
                     }
+                    if code == KeyCode::ShiftLeft {
+                        self.fast = event.state == ElementState::Pressed;
+                        return;
+                    }
                     let key = match code {
                         KeyCode::KeyS => 0,
                         KeyCode::KeyW => 1,
@@ -744,7 +749,10 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
-                self.gb.run_until_present();
+                // Fast mode shows every fifth frame, so it runs 5x under vsync.
+                for _ in 0..if self.fast { 5 } else { 1 } {
+                    self.gb.run_until_present();
+                }
                 if let (Some(pixels), Some(window)) = (&mut self.pixels, &self.window) {
                     for (dst, src) in pixels.frame_mut().chunks_exact_mut(4).zip(&self.gb.screen) {
                         dst.copy_from_slice(&src.to_le_bytes());
@@ -767,6 +775,6 @@ fn main() {
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { gb: Gb::new(rom, extram), window: None, pixels: None, alt: false };
+    let mut app = App { gb: Gb::new(rom, extram), window: None, pixels: None, alt: false, fast: false };
     event_loop.run_app(&mut app).unwrap();
 }
