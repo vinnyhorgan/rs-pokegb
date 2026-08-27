@@ -19,6 +19,122 @@ static mut WAV: Option<(rtrb::Consumer<f32>, std::fs::File)> = None;
 static mut OUT: Option<std::io::BufWriter<std::io::Stdout>> = None;
 static mut DUMP: Vec<i64> = Vec::new();
 
+// ---------------------------------------------------------------------------
+// BizHawk movie playback.
+//
+// A movie frame is not "one v-blank": with EqualLengthFrames=false BizHawk runs
+// Gambatte for one frame's worth of cycles and stops early if Gambatte blits
+// first, and Gambatte's blit schedule moves whenever LCDC bit 7 is written.
+// See verify/tas/README.md; this is the same clock the SameBoy harness runs.
+// ---------------------------------------------------------------------------
+const FRAME_CYCLES: u64 = 70224;
+const MODE1_CYCLE: u64 = 144 * 456 - 2;
+
+static mut HWFRAME: i64 = -1;
+static mut FRAME_START: u64 = 8;
+static mut BLIT_TIME: u64 = 70232;
+static mut BLANKLCD: bool = false;
+static mut TAS: Vec<(i64, String)> = Vec::new();
+static mut TAS_IDX: usize = 0;
+static mut TRACE: Option<std::io::BufWriter<std::fs::File>> = None;
+
+// The APU is run lazily, so TICK alone lags the CPU by up to an instruction.
+fn now_cycles(gb: &Gb) -> u64 {
+    unsafe { TICK * 2 + gb.cycles.wrapping_sub(gb.apu.prev_cycles) as u64 }
+}
+
+fn tas_apply(gb: &mut Gb, frame: i64) {
+    unsafe {
+        while TAS_IDX < TAS.len() && frame >= TAS[TAS_IDX].0 {
+            let cmd = &TAS[TAS_IDX];
+            let mut k = [false; 8];
+            for (i, c) in "DULRSTBA".chars().enumerate() {
+                k[i] = cmd.1.contains(c);
+            }
+            gb.keys = k;
+            TAS_IDX += 1;
+        }
+    }
+}
+
+fn tas_trace(gb: &Gb, frame: i64) {
+    unsafe {
+        let Some(f) = &mut TRACE else { return };
+        let w = |a: usize| gb.work_ram[a - 0xC000];
+        let dex: u32 = (0..19).map(|i| w(0xD2F7 + i).count_ones()).sum();
+        let money = (0..3).fold(0u32, |m, i| {
+            let b = w(0xD347 + i);
+            m * 100 + (b >> 4) as u32 * 10 + (b & 15) as u32
+        });
+        writeln!(f, "{} t={} div={:04x} map={} y={} x={} party={} dex={} badges={} money={} battle={} press={:02x} held={:02x}",
+            frame, now_cycles(gb) / 2, gb.div(), w(0xD35E), w(0xD361), w(0xD362),
+            w(0xD163), dex, w(0xD356).count_ones(), money, w(0xD057),
+            gb.io[0x100 + 0xB3], gb.io[0x100 + 0xB4]).unwrap();
+    }
+}
+
+fn tas_boundary(gb: &mut Gb, at: u64) {
+    unsafe {
+        FRAME_START = at;
+        HWFRAME += 1;
+        tas_apply(gb, HWFRAME);
+        tas_trace(gb, HWFRAME);
+        if HWFRAME >= LIMIT {
+            if let Some(f) = &mut TRACE { f.flush().unwrap(); }
+            std::process::exit(0);
+        }
+    }
+}
+
+// Take whichever of the pending blit and the frame cap comes first.  Both times
+// are exact, so there is no ordering slack to get wrong.
+fn tas_clock(gb: &mut Gb) {
+    unsafe {
+        if TRACE.is_none() && TAS.is_empty() {
+            return;
+        }
+        let now = now_cycles(gb);
+        loop {
+            let cap = FRAME_START + FRAME_CYCLES;
+            if BLIT_TIME <= cap {
+                if now < BLIT_TIME {
+                    return;
+                }
+                let lcden = gb.io[LCDC] & 128 != 0;
+                let fire = lcden || BLANKLCD;
+                let at = BLIT_TIME;
+                BLANKLCD = !lcden;
+                BLIT_TIME += FRAME_CYCLES;
+                if fire {
+                    tas_boundary(gb, at);
+                }
+            } else {
+                if now < cap {
+                    return;
+                }
+                tas_boundary(gb, cap);
+            }
+        }
+    }
+}
+
+// Called just before LCDC bit 7 changes, with the old register still in place.
+fn tas_lcdc(gb: &mut Gb) {
+    unsafe {
+        if TRACE.is_none() && TAS.is_empty() {
+            return;
+        }
+        tas_clock(gb);
+        let cc = now_cycles(gb);
+        BLIT_TIME = if gb.io[LCDC] & 128 == 0 {
+            // about to be turned on
+            cc + MODE1_CYCLE + if BLANKLCD { 0 } else { FRAME_CYCLES }
+        } else {
+            cc + 4 * 456
+        };
+    }
+}
+
 // mirrors the log inside SameBoy's update_sample: the moment a channel's DAC
 // input changes, stamped with the 2 MHz APU tick it changed on
 fn harness_sample(ch: usize, value: u8) {
@@ -65,7 +181,10 @@ fn harness_nr43(gb: &Gb, old: u8, new: u8, counter: u16, ob: bool, gl: bool, nb:
 // every change of LCDC bit 7, stamped like the APU events.  Pokemon turns the
 // LCD off while it builds a map, and a DMG shows a blank white panel for as
 // long as it stays off, so this is the flash you see walking into a building.
-fn harness_lcdc(gb: &Gb, val: u8) {
+fn harness_lcdc(gb: &mut Gb, val: u8) {
+    if (gb.io[LCDC] ^ val) & 128 != 0 {
+        tas_lcdc(gb);
+    }
     unsafe {
         if let Some(f) = &mut LCDLOG {
             if (gb.io[LCDC] ^ val) & 128 != 0 {
@@ -87,6 +206,7 @@ fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
 // Hashes are taken at PC 0x2024 -- the top of Pokemon's v-blank handler, which
 // is a point both emulators reach in the same instruction, unlike "a frame".
 fn harness_step(gb: &mut Gb) {
+    tas_clock(gb);
     if gb.pc != 0x2024 {
         return;
     }
@@ -172,6 +292,14 @@ fn main() {
         if let Ok(p) = std::env::var("PG_LCD") {
             LCDLOG = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
         }
+        if let Ok(p) = std::env::var("PG_TAS") {
+            let t = std::fs::read_to_string(p).unwrap();
+            let w: Vec<&str> = t.split_whitespace().collect();
+            TAS = w.chunks(2).map(|c| (c[0].parse().unwrap(), c[1].to_string())).collect();
+        }
+        if let Ok(p) = std::env::var("PG_TRACE") {
+            TRACE = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+        }
     }
     let rom = std::fs::read("rom.gb").unwrap();
     let extram = match std::env::var("PG_SAV") {
@@ -179,6 +307,46 @@ fn main() {
         Err(_) => vec![0; 32768],
     };
     let mut gb = Gb::new(rom, extram);
+    // rs-pokegb has no boot ROM, so start it where the AGB firmware left off:
+    // the movie was recorded on a machine that had already spent ~186 frames in
+    // the boot ROM, and DIV -- which Pokemon's RNG reads live -- has been free
+    // running the whole time.
+    if let Ok(p) = std::env::var("PG_HANDOFF") {
+        let text = std::fs::read_to_string(p).unwrap();
+        let mut num = |k: &str| -> u64 {
+            let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();
+            l[k.len() + 1..].trim().parse().unwrap()
+        };
+        unsafe {
+            TICK = num("tick");
+            FRAME_START = num("frame_start");
+            BLIT_TIME = num("blit_time");
+            BLANKLCD = num("blanklcd") != 0;
+            HWFRAME = num("hwframe") as i64;
+        }
+        gb.set_div(num("div") as u16);
+        let regs: Vec<u16> = text.lines().find(|l| l.starts_with("regs "))
+            .unwrap()[5..].split_whitespace().map(|v| v.parse().unwrap()).collect();
+        // reg8 is laid out C B E D L H F A
+        gb.reg8 = [regs[1] as u8, (regs[1] >> 8) as u8, regs[2] as u8, (regs[2] >> 8) as u8,
+                   regs[3] as u8, (regs[3] >> 8) as u8, regs[0] as u8, (regs[0] >> 8) as u8];
+        gb.sp = regs[4];
+        gb.ime = regs[5] != 0;
+        let bytes = |k: &str| -> Vec<u8> {
+            let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();
+            let h = &l[k.len() + 1..];
+            (0..h.len() / 2).map(|i| u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).unwrap()).collect()
+        };
+        // io covers FE00-FFFF: OAM, then FF00 at 256
+        gb.io[256..256 + 0x80].copy_from_slice(&bytes("io"));
+        gb.io[256 + 0x80..256 + 0xFF].copy_from_slice(&bytes("hram"));
+        gb.io[IE] = bytes("ie")[0];
+        gb.io[0..160].copy_from_slice(&bytes("oam"));
+        gb.video_ram.copy_from_slice(&bytes("vram"));
+        gb.work_ram[0..0x2000].copy_from_slice(&bytes("wram"));
+        // FF03/FF04 hold rs-pokegb's 16-bit DIV, which the io blob just clobbered
+        gb.set_div(num("div") as u16);
+    }
     // rs-pokegb has no boot ROM, so seed the state SameBoy's leaves behind
     let knob = |k: &str| std::env::var(k).ok().map(|v| {
         u32::from_str_radix(v.trim_start_matches("0x"), if v.starts_with("0x") { 16 } else { 10 }).unwrap()

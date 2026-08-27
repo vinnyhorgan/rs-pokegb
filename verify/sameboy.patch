@@ -257,7 +257,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..3821501 100755
+index 3519687..4e786dd 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -268,7 +268,7 @@ index 3519687..3821501 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,8 +124,349 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,388 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
@@ -276,6 +276,7 @@ index 3519687..3821501 100755
 +static long hwframe = 0;
 +extern uint64_t GB_sb_apu_tick;
 +static void trace_step(GB_gameboy_t *gb, long gameframe);
++static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp);
 +static void text_step(GB_gameboy_t *gb, long gameframe);
 +static FILE *script = NULL; static long script_frame = -1; static char script_keys[64];
 +
@@ -299,6 +300,11 @@ index 3519687..3821501 100755
 +    static int on = -1, done = 0;
 +    if (on < 0) on = getenv("SB_APURESET") != NULL;
 +    if (on && !done && a == 0x100) { done = 1; GB_write_memory(gb, 0xFF26, 0); }
++    {
++        static int done2 = 0;
++        const char *hp = getenv("SB_HANDOFF");
++        if (hp && !done2 && a == 0x100) { done2 = 1; sb_handoff_dump(gb, hp); }
++    }
 +    {
 +        static int told = 0;
 +        if (!told && a == 0x100 && getenv("SB_BOOT")) {
@@ -483,6 +489,39 @@ index 3519687..3821501 100755
 +    else tas_frame += tas_offset;
 +}
 +
++
++/* rs-pokegb has no boot ROM: it starts executing at $100 with a blank machine.
++   Hand it everything the AGB firmware leaves behind, above all the DIV phase --
++   Pokemon's Random_ reads DIV live on every call, so the phase at handoff
++   decides the whole run's RNG stream. */
++static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp)
++{
++    FILE *f = fopen(hp, "w");
++    fprintf(f, "tick %llu\n", (unsigned long long)GB_sb_apu_tick);
++    fprintf(f, "frame_start %llu\n", (unsigned long long)frame_start);
++    fprintf(f, "blit_time %llu\n", (unsigned long long)blit_time);
++    fprintf(f, "blanklcd %d\n", (int)blanklcd);
++    fprintf(f, "hwframe %ld\n", hwframe);
++    fprintf(f, "div %u\n", gb->div_counter);
++    fprintf(f, "regs %u %u %u %u %u %d\n",
++            gb->registers[GB_REGISTER_AF], gb->registers[GB_REGISTER_BC],
++            gb->registers[GB_REGISTER_DE], gb->registers[GB_REGISTER_HL],
++            gb->registers[GB_REGISTER_SP], (int)gb->ime);
++    fprintf(f, "io ");
++    for (unsigned i = 0; i < 0x80; i++) fprintf(f, "%02x", gb->io_registers[i]);
++    fprintf(f, "\nhram ");
++    for (unsigned i = 0; i < 0x7f; i++) fprintf(f, "%02x", gb->hram[i]);
++    fprintf(f, "\nie %02x\n", gb->interrupt_enable);
++    fprintf(f, "oam ");
++    for (unsigned i = 0; i < 160; i++) fprintf(f, "%02x", gb->oam[i]);
++    fprintf(f, "\nvram ");
++    for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->vram[i]);
++    fprintf(f, "\nwram ");
++    for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->ram[i]);
++    fprintf(f, "\n");
++    fclose(f);
++}
++
 +static void tas_apply_for(GB_gameboy_t *gb, long frame)
 +{
 +    if (!tas) return;
@@ -618,7 +657,7 @@ index 3519687..3821501 100755
      /* Detect common crashes and stop the test early */
      if (frames < test_length - 1) {
          if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
-@@ -291,7 +633,7 @@ int main(int argc, char **argv)
+@@ -291,7 +672,7 @@ int main(int argc, char **argv)
      fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
  
      if (argc == 1) {
@@ -627,7 +666,7 @@ index 3519687..3821501 100755
  #ifndef _WIN32
                          " [--jobs number of tests to run simultaneously]"
  #endif
-@@ -306,6 +648,7 @@ int main(int argc, char **argv)
+@@ -306,6 +687,7 @@ int main(int argc, char **argv)
  
      bool dmg = false;
      bool sgb = false;
@@ -635,7 +674,7 @@ index 3519687..3821501 100755
      bool sav = false;
      const char *boot_rom_path = NULL;
      
-@@ -326,6 +669,14 @@ int main(int argc, char **argv)
+@@ -326,6 +708,14 @@ int main(int argc, char **argv)
              continue;
          }
          
@@ -650,7 +689,7 @@ index 3519687..3821501 100755
          if (strcmp(argv[i], "--cgb") == 0) {
              fprintf(stderr, "Using CGB mode\n");
              dmg = false;
-@@ -417,6 +768,13 @@ int main(int argc, char **argv)
+@@ -417,6 +807,13 @@ int main(int argc, char **argv)
                  exit(1);
              }
          }
@@ -664,7 +703,7 @@ index 3519687..3821501 100755
          else {
              GB_init(&gb, GB_MODEL_CGB_E);
              if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
-@@ -426,8 +784,18 @@ int main(int argc, char **argv)
+@@ -426,8 +823,18 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -683,7 +722,7 @@ index 3519687..3821501 100755
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +806,7 @@ int main(int argc, char **argv)
+@@ -438,6 +845,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -691,7 +730,7 @@ index 3519687..3821501 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,11 +867,13 @@ int main(int argc, char **argv)
+@@ -498,11 +906,13 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -706,7 +745,7 @@ index 3519687..3821501 100755
              if (cycles >= 139810) { /* Approximately 1/60 a second. Intentionally not the actual length of a frame. */
                  handle_buttons(&gb);
                  cycles -= 139810;
-@@ -532,6 +903,10 @@ int main(int argc, char **argv)
+@@ -532,6 +942,10 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
