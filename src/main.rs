@@ -83,6 +83,9 @@ struct Gb {
     // many objects are on it and whether the window is armed.  Both make mode 3
     // run long, and the dot mode 0 finally starts on is remembered here.
     n_objs: u8,
+    objs: [[u8; 3]; 10],
+    // the Y and X the mode 2 scan last got off the bus
+    bus2: [u8; 2],
     mode3_end: u16,
     // The line the PPU starts on when the LCD is switched back on skips the OAM
     // scan: it reports mode 0 where every other line reports mode 2.
@@ -146,6 +149,8 @@ impl Gb {
             line: 0,
             wy_trig: false,
             n_objs: 0,
+            objs: [[0; 3]; 10],
+            bus2: [0; 2],
             mode3_end: 0,
             lcd_first: false,
             mode3_delay: 0,
@@ -541,15 +546,39 @@ impl Gb {
                     self.window_line = 255;
                     self.wy_trig = false;
                 }
-                if self.ppu_dot == MODE3_DOT && ly < 144 {
-                    self.n_objs = 0;
-                    let mut s = 0;
-                    while s < 160 && self.n_objs < 10 {
-                        if ly.wrapping_sub(self.io[s]).wrapping_add(16) < 8 {
+                // Mode 2 walks OAM two dots to an object and keeps what it
+                // finds; the rest of the line draws from that list, not from
+                // OAM.  It matters that the walk takes time: the game moves
+                // sprites while it is running, and the entries the scan has
+                // already passed keep the position they had when it passed
+                // them.  A CGB reads the entry on the first of its two dots, a
+                // DMG on the second.
+                if ly < 144 {
+                    let base = MODE2_DOT + 2 * !self.agb as u16;
+                    if self.ppu_dot == MODE2_DOT {
+                        self.n_objs = 0;
+                    }
+                    if self.ppu_dot >= base && self.ppu_dot < base + 80
+                        && (self.ppu_dot - base) % 2 == 0 {
+                        let s = ((self.ppu_dot - base) / 2) as usize * 4;
+                        // A DMA holds the bus the scan reads its Y and X over,
+                        // and the scan does not wait: it matches every object
+                        // against whatever pair it last managed to read.  That
+                        // is why a whole line comes out empty when a DMA runs
+                        // across it -- and it only happens while the CPU is
+                        // awake to keep the transfer going.
+                        if self.dma_dest > 0xA0 || self.halt {
+                            self.bus2 = [self.io[s], self.io[s + 1]];
+                        }
+                        if self.n_objs < 10
+                            && ly.wrapping_sub(self.bus2[0]).wrapping_add(16) < 8 {
+                            self.objs[self.n_objs as usize] =
+                                [self.bus2[0], self.bus2[1], s as u8];
                             self.n_objs += 1;
                         }
-                        s += 4;
                     }
+                }
+                if self.ppu_dot == MODE3_DOT && ly < 144 {
                     // With nothing to fetch but the background, mode 3 is exactly
                     // one tile's warm-up plus 160 pixels.  Objects and the window
                     // both make it run long, and how long only comes out of the
@@ -584,22 +613,18 @@ impl Gb {
                     if self.obj_x != x {
                         self.obj_x = x;
                         if lcdc & 2 != 0 || self.agb {
-                            let (mut n, mut pen, mut s) = (0, 0u8, 0);
-                            while s < 160 && n < 10 {
-                                if ly.wrapping_sub(self.io[s]).wrapping_add(16) < 8 {
-                                    n += 1;
-                                    if self.io[s + 1].saturating_sub(8) == x {
-                                        // The first object of the group also waits
-                                        // for the fetch already in flight to reach
-                                        // its last read; the ones behind it do not.
-                                        pen += if pen == 0 {
-                                            6 + 5u8.saturating_sub(x.wrapping_add(self.io[323]) & 7)
-                                        } else {
-                                            6
-                                        };
-                                    }
+                            let mut pen = 0u8;
+                            for i in 0..self.n_objs as usize {
+                                if self.objs[i][1].saturating_sub(8) == x {
+                                    // The first object of the group also waits
+                                    // for the fetch already in flight to reach
+                                    // its last read; the ones behind it do not.
+                                    pen += if pen == 0 {
+                                        6 + 5u8.saturating_sub(x.wrapping_add(self.io[323]) & 7)
+                                    } else {
+                                        6
+                                    };
                                 }
-                                s += 4;
                             }
                             self.stall += pen;
                         }
@@ -638,30 +663,32 @@ impl Gb {
                     // DMG sprites: only the first 10 on the line (OAM order) are shown;
                     // among them the lowest X wins, then the lowest OAM index; transparent
                     // pixels fall through; the winner's BG-priority bit is applied last.
-                    let (mut sprite_x_min, mut sprite_attr, mut sprite_color, mut sprite_count) = (255u8, 0u8, 0u8, 0);
-                    let mut s = 0;
-                    while s < 160 && sprite_count < 10 {
-                        let sprite = [self.io[s], self.io[s + 1], self.io[s + 2], self.io[s + 3]];
-                        let row = ly.wrapping_sub(sprite[0]).wrapping_add(16);
-                        if row < 8 {
-                            sprite_count += 1;
-                            let sprite_x = x.wrapping_sub(sprite[1]).wrapping_add(8);
-                            if sprite_x < 8 && sprite[1] < sprite_x_min {
-                                let tmp_color = self.get_color(
-                                    sprite[2] as usize,
-                                    (row ^ if sprite[3] & 64 != 0 { 7 } else { 0 }) as usize,
-                                    sprite_x ^ if sprite[3] & 32 != 0 { 0 } else { 7 },
-                                );
-                                if tmp_color != 0 {
-                                    sprite_x_min = sprite[1];
-                                    sprite_attr = sprite[3];
-                                    sprite_color = tmp_color;
-                                }
+                    let (mut sprite_x_min, mut sprite_attr, mut sprite_color) = (255u8, 0u8, 0u8);
+                    for i in 0..self.n_objs as usize {
+                        let [oy, ox, at] = self.objs[i];
+                        let row = ly.wrapping_sub(oy).wrapping_add(16);
+                        let sprite_x = x.wrapping_sub(ox).wrapping_add(8);
+                        if sprite_x < 8 && ox < sprite_x_min {
+                            // Mode 2 only read the position; the tile and its
+                            // flags are read now, when the object is fetched.
+                            let (tile, flags) = (self.io[at as usize + 2], self.io[at as usize + 3]);
+                            let tmp_color = self.get_color(
+                                tile as usize,
+                                (row ^ if flags & 64 != 0 { 7 } else { 0 }) as usize,
+                                sprite_x ^ if flags & 32 != 0 { 0 } else { 7 },
+                            );
+                            if tmp_color != 0 {
+                                sprite_x_min = ox;
+                                sprite_attr = flags;
+                                sprite_color = tmp_color;
                             }
                         }
-                        s += 4;
                     }
-                    if sprite_color != 0 && !(sprite_attr & 128 != 0 && color != 0) {
+                    // Objects are switched off at the pixel, not at the
+                    // fetch: a CGB reads their tiles either way and only
+                    // consults the enable bit as the pixel leaves.
+                    if sprite_color != 0 && lcdc & 2 != 0
+                        && !(sprite_attr & 128 != 0 && color != 0) {
                         color = sprite_color;
                         palette_index = 1 + (sprite_attr & 16 != 0) as usize;
                     }
