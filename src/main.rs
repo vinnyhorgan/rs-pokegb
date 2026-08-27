@@ -11,6 +11,11 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 const F_MASK: [u8; 4] = [128, 128, 16, 16];
 
+// Dots the fetcher loses when the window takes over part-way along a line.
+const WINDOW_STALL: u8 = 6;
+// Dot at which the fetcher samples SCX to decide how many pixels to discard.
+const SCX_LATCH: u16 = 80;
+
 // RGBA bytes packed little-endian: the four background shades, then the four
 // sprite shades.
 const PALETTE: [u32; 8] = [
@@ -53,6 +58,9 @@ struct Gb {
     // so every pixel on the line leaves the fetcher that many dots late.  It only
     // shows when a video register is written mid-line.
     mode3_delay: u16,
+    // Pixels pushed out on this line so far, and dots the fetcher is stalled for.
+    px: u8,
+    stall: u8,
     window_on: bool,
     window_x: u8,
     window_line: u8,
@@ -86,6 +94,8 @@ impl Gb {
             since_present: 0,
             ppu_dot: 0,
             mode3_delay: 0,
+            px: 0,
+            stall: 0,
             window_on: false,
             window_x: 0,
             window_line: 255,
@@ -337,12 +347,21 @@ impl Gb {
                 // during h-blank, which moves the line after the one being drawn.
                 self.ppu_dot += 1;
                 let ly = self.io[LY];
-                if self.ppu_dot == 80 {
-                    self.mode3_delay = (self.io[323] & 7) as u16;
+                if self.ppu_dot == SCX_LATCH {
+                    let d = (self.io[323] & 7) as u16;
+                    self.mode3_delay = if d != 0 { d + 1 } else { 0 };
+                    self.px = 0;
+                    self.stall = 0;
                 }
                 let first = 92 + self.mode3_delay;
-                if self.ppu_dot >= first && self.ppu_dot < first + 160 && ly < 144 {
-                    let x = (self.ppu_dot - first) as u8;
+                // Mode 3 can run long when the fetcher stalls, but never past the
+                // point where LY has already moved on.
+                if self.ppu_dot >= first && self.ppu_dot < 452 && self.px < 160
+                    && ly < 144 && self.stall != 0 {
+                    self.stall -= 1;
+                } else if self.ppu_dot >= first && self.ppu_dot < 452 && self.px < 160
+                    && ly < 144 {
+                    let x = self.px;
                     let lcdc = self.io[LCDC];
                     let (scy, scx, wy, wx) = (self.io[322], self.io[323], self.io[330], self.io[331]);
 
@@ -356,7 +375,9 @@ impl Gb {
                         self.window_on = true;
                         self.window_x = 0;
                         self.window_line = self.window_line.wrapping_add(1);
-                    }
+                        // The background fetch in flight is thrown away and refilled.
+                        self.stall = WINDOW_STALL;
+                    } else {
                     let is_window = self.window_on;
                     let x_offset = if is_window { self.window_x } else { x.wrapping_add(scx) };
                     let y_offset = if is_window { self.window_line } else { ly.wrapping_add(scy) };
@@ -403,6 +424,8 @@ impl Gb {
 
                     self.frame_buffer[ly as usize * 160 + x as usize] =
                         PALETTE[((self.io[327 + palette_index] >> (2 * color)) as usize % 4 + palette_index * 4) & 7];
+                    self.px += 1;
+                    }
                 }
 
                 // LY moves on a few dots before the line actually ends, so a poll that
