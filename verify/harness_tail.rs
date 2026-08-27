@@ -577,6 +577,79 @@ fn main() {
             let n = sram.len().min(gb.extram.len());
             gb.extram[..n].copy_from_slice(&sram[..n]);
         }
+        // The APU's own state, in the order Tester/main.c writes it.  None of it
+        // is in the register file, and without it channel 1's countdown alone is
+        // enough to put every note after the snapshot on the wrong tick.
+        if let Some(l) = text.lines().find(|l| l.starts_with("apu ")) {
+            let v: Vec<u32> = l[4..].split_whitespace().map(|x| x.parse().unwrap()).collect();
+            let mut k = 0;
+            let mut n = || { k += 1; v[k - 1] };
+            let a = &mut gb.apu;
+            a.enabled = n() != 0;
+            let _pending = n();
+            a.divider = n() as u8;
+            a.lf_div = n() != 0;
+            a.skip_div = n() as u8;
+            for i in 0..4 {
+                a.samples[i] = n() as u8;
+                a.active[i] = n() != 0;
+            }
+            a.sweep_countdown = n() as u8;
+            a.sweep_calc_countdown = n() as u8;
+            a.sweep_calc_reload = n() as u8;
+            a.sweep_addend = n() as u16;
+            a.sweep_shadow = n() as u16;
+            a.unshifted_sweep = n() != 0;
+            a.sweep_instant_done = n() != 0;
+            a.restart_hold = n() as u8;
+            a.sweep_completed_addend = n() as u16;
+            for i in 0..2 {
+                let c = &mut a.square[i];
+                c.pulse_length = n() as u16;
+                c.volume = n() as u8;
+                c.volume_countdown = n() as u8;
+                c.sample_index = n() as u8;
+                c.surpressed = n() != 0;
+                c.countdown = n() as u16;
+                c.frequency = n() as u16;
+                c.length_enabled = n() != 0;
+                c.env.locked = n() != 0;
+                c.env.clock = n() != 0;
+                c.env.should_lock = n() != 0;
+                c.just_reloaded = n() != 0;
+            }
+            let w = &mut a.wave;
+            w.enable = n() != 0;
+            w.pulse_length = n() as u16;
+            w.shift = n() as u8;
+            w.frequency = n() as u16;
+            w.length_enabled = n() != 0;
+            w.countdown = n() as u16;
+            w.index = n() as u8;
+            w.byte = n() as u8;
+            w.just_read = n() != 0;
+            let z = &mut a.noise;
+            z.pulse_length = n() as u16;
+            z.volume = n() as u8;
+            z.volume_countdown = n() as u8;
+            z.lfsr = n() as u16;
+            z.narrow = n() != 0;
+            z.counter_countdown = n() as u8;
+            z.counter = n() as u16;
+            z.length_enabled = n() != 0;
+            z.alignment = n() as u8;
+            z.lfsr_sample = n() != 0;
+            z.did_step_counter = n() != 0;
+            z.countdown_reloaded = n() != 0;
+            z.delayed_start = n() as u8;
+            z.env.locked = n() != 0;
+            z.env.clock = n() != 0;
+            z.env.should_lock = n() != 0;
+            a.noise_counting = n() != 0;
+            a.noise_background_counting = n() != 0;
+            a.noise_started_dac_off = n() != 0;
+            assert!(k == v.len(), "handoff apu: read {} of {} fields", k, v.len());
+        }
         if let Some(l) = text.lines().find(|l| l.starts_with("screen ")) {
             for (i, c) in l[7..].bytes().enumerate() {
                 gb.frame_buffer[i] = PALETTE[(c - b'0') as usize & 3];

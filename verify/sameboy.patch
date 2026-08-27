@@ -13,7 +13,7 @@ index 66263a9..f5122aa 100644
      if (likely((gb->key_bounce_timing[key] & 0x3FF) > 0x300)) return ret;
      uint16_t semi_random = ((((key << 5) + gb->div_counter) * 17) ^ ((gb->apu.apu_cycles + gb->display_cycles) * 13));
 diff --git a/Tester/main.c b/Tester/main.c
-index 3e6fd34..242fd4a 100755
+index 3e6fd34..7eb3726 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -277,6 +277,11 @@ static void sb_wide(GB_gameboy_t *gb, const char *kind, long index, uint16_t pc,
@@ -28,7 +28,18 @@ index 3e6fd34..242fd4a 100755
      if (with_sram) {
          uint64_t sh = fnv(FNV0, gb->mbc_ram, gb->mbc_ram_size);
          printf(" S %016llx", (unsigned long long)sh);
-@@ -559,6 +564,15 @@ static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp, uint16_t pc)
+@@ -532,6 +537,10 @@ static void tas_apply(GB_gameboy_t *gb)
+    decides the whole run's RNG stream. */
+ static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp, uint16_t pc)
+ {
++    /* The APU is lazy: at this instant it can be hundreds of ticks behind the
++       CPU, and what it is dumping would then be the past.  Force it forward
++       first -- which is what any APU register access would have done anyway. */
++    GB_apu_run(gb, true);
+     FILE *f = fopen(hp, "w");
+     fprintf(f, "tick %llu\n", (unsigned long long)GB_sb_apu_tick);
+     fprintf(f, "frame_start %llu\n", (unsigned long long)frame_start);
+@@ -559,6 +568,78 @@ static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp, uint16_t pc)
      for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->vram[i]);
      fprintf(f, "\nwram ");
      for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->ram[i]);
@@ -37,6 +48,69 @@ index 3e6fd34..242fd4a 100755
 +    fprintf(f, "\nmbc %u %u\n", (unsigned)gb->mbc_rom_bank, (unsigned)gb->mbc_ram_bank);
 +    fprintf(f, "sram ");
 +    for (size_t i = 0; i < gb->mbc_ram_size; i++) fprintf(f, "%02x", gb->mbc_ram[i]);
++    /* The APU's own state, none of which is in the register file: countdowns,
++       envelope latches, the LFSR, the sweep unit and the frame sequencer.  The
++       fields line up one for one with rs-pokegb's, which is a port of this APU;
++       the order here is the order the loader reads them in. */
++    fprintf(f, "\napu %d %u %u %u", (int)gb->apu.global_enable, (unsigned)gb->apu.apu_cycles,
++            (unsigned)gb->apu.div_divider, (unsigned)gb->apu.lf_div);
++    fprintf(f, " %u", (unsigned)gb->apu.skip_div_event);
++    for (unsigned i = 0; i < 4; i++)
++        fprintf(f, " %u %d", (unsigned)gb->apu.samples[i], (int)gb->apu.is_active[i]);
++    fprintf(f, " %u %u %u %u %u %d %d %u %u",
++            (unsigned)gb->apu.square_sweep_countdown,
++            (unsigned)gb->apu.square_sweep_calculate_countdown,
++            (unsigned)gb->apu.square_sweep_calculate_countdown_reload_timer,
++            (unsigned)gb->apu.sweep_length_addend,
++            (unsigned)gb->apu.shadow_sweep_sample_length,
++            (int)gb->apu.unshifted_sweep,
++            (int)gb->apu.square_sweep_instant_calculation_done,
++            (unsigned)gb->apu.channel_1_restart_hold,
++            (unsigned)gb->apu.channel1_completed_addend);
++    for (unsigned i = 0; i < 2; i++)
++        fprintf(f, " %u %u %u %u %d %u %u %d %d %d %d %d",
++                (unsigned)gb->apu.square_channels[i].pulse_length,
++                (unsigned)gb->apu.square_channels[i].current_volume,
++                (unsigned)gb->apu.square_channels[i].volume_countdown,
++                (unsigned)gb->apu.square_channels[i].current_sample_index,
++                (int)gb->apu.square_channels[i].sample_surpressed,
++                (unsigned)gb->apu.square_channels[i].sample_countdown,
++                (unsigned)gb->apu.square_channels[i].sample_length,
++                (int)gb->apu.square_channels[i].length_enabled,
++                (int)gb->apu.square_channels[i].envelope_clock.locked,
++                (int)gb->apu.square_channels[i].envelope_clock.clock,
++                (int)gb->apu.square_channels[i].envelope_clock.should_lock,
++                (int)gb->apu.square_channels[i].just_reloaded);
++    fprintf(f, " %d %u %u %u %d %u %u %u %d",
++            (int)gb->apu.wave_channel.enable,
++            (unsigned)gb->apu.wave_channel.pulse_length,
++            (unsigned)gb->apu.wave_channel.shift,
++            (unsigned)gb->apu.wave_channel.sample_length,
++            (int)gb->apu.wave_channel.length_enabled,
++            (unsigned)gb->apu.wave_channel.sample_countdown,
++            (unsigned)gb->apu.wave_channel.current_sample_index,
++            (unsigned)gb->apu.wave_channel.current_sample_byte,
++            (int)gb->apu.wave_channel.wave_form_just_read);
++    fprintf(f, " %u %u %u %u %d %u %u %d %u %d %d %d %u %d %d %d %d %d %d",
++            (unsigned)gb->apu.noise_channel.pulse_length,
++            (unsigned)gb->apu.noise_channel.current_volume,
++            (unsigned)gb->apu.noise_channel.volume_countdown,
++            (unsigned)gb->apu.noise_channel.lfsr,
++            (int)gb->apu.noise_channel.narrow,
++            (unsigned)gb->apu.noise_channel.counter_countdown,
++            (unsigned)gb->apu.noise_channel.counter,
++            (int)gb->apu.noise_channel.length_enabled,
++            (unsigned)gb->apu.noise_channel.alignment,
++            (int)gb->apu.noise_channel.current_lfsr_sample,
++            (int)gb->apu.noise_channel.did_step_counter,
++            (int)gb->apu.noise_channel.countdown_reloaded,
++            (unsigned)gb->apu.noise_channel.dmg_delayed_start,
++            (int)gb->apu.noise_channel.envelope_clock.locked,
++            (int)gb->apu.noise_channel.envelope_clock.clock,
++            (int)gb->apu.noise_channel.envelope_clock.should_lock,
++            (int)gb->apu.noise_counter_active,
++            (int)gb->apu.noise_background_counter_active,
++            (int)gb->apu.noise_started_with_dac_disabled);
 +    /* The panel, as the four DMG shades: the frame on it was drawn before the
 +       snapshot and rs-pokegb has no way to redraw it. */
 +    fprintf(f, "\nscreen ");
@@ -44,7 +118,7 @@ index 3e6fd34..242fd4a 100755
      fprintf(f, "\n");
      fclose(f);
  }
-@@ -1023,6 +1037,12 @@ int main(int argc, char **argv)
+@@ -1023,6 +1104,12 @@ int main(int argc, char **argv)
          { const char *w = getenv("SB_TEXT"); if (w) { textlog = strcmp(w, "-") ? fopen(w, "w") : stdout;
                const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
          { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }
