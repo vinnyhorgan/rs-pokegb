@@ -471,6 +471,11 @@ impl Gb {
 
     fn step(&mut self) {
         if self.ime && self.io[IF] & self.io[IE] & 1 != 0 {
+            if self.halt {
+                // A CGB/AGB completes the halted machine cycle before it
+                // dispatches; the interrupt is sampled before that cycle runs.
+                self.tick();
+            }
             self.io[IF] = 0;
             self.halt = false;
             self.ime = false;
