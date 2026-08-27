@@ -107,12 +107,20 @@ Every difference, and why:
   late. Modelling the six-dot refill was tried and diverges the whole run from
   frame 1415 on; doing it properly needs a real fetcher. **Open.**
 
-* **The APU event streams diverge on `walk.txt` at tick 156395236.** Channel 3's
-  DAC input reads 15 in SameBoy and 13 in rs-pokegb, immediately after a wave-RAM
-  write to `FF3F` and an NR30/NR33/NR34 retrigger -- the `wave_form_just_read`
-  path (`GB_sb_hit[3]`), which `input.txt` never reaches. Everything downstream
-  of it differs, so the walk tape currently matches only 685043 of 1532747
-  events. **Open, and the first thing to fix.**
+* **The channel-3 wave-RAM latch. FIXED.** Stopping the wave channel by
+  clearing NR30 while `wave_form_just_read` is set latches the byte at the
+  address bus, which at that moment holds NR30's own address -- wave RAM byte
+  `0xA`, not `pc & 0xF`. rs-pokegb only had the `countdown == 0` case, so
+  channel 3's DAC read 13 where SameBoy read 15 and everything downstream
+  differed. `walk.txt` now matches **1532747 of 1532747** APU events, up from
+  685043. SameBoy fires this path (`GB_sb_hit[3]`) exactly once in the tape.
+
+* **Work RAM at `$DFF3-$DFF5` on frames 1 and 2. Not a bug.** Three bytes of
+  dead stack, below the game's stack pointer, left over from however the machine
+  was started. Start rs-pokegb from a DMG `SB_HANDOFF` snapshot instead of the
+  `PG_DIV=...` seed and work RAM is 9500/9500 -- but then the APU drifts from
+  frame 312 instead, because a handoff carries IO but no APU internals. Each
+  start path misses different state; neither is an emulation defect.
 
 * **Three `S 0 0` events, 2 to 6 T-cycles late (out of 1.2 million).** Channel 1
   being silenced by the sweep unit's overflow check. SameBoy resolves that check
