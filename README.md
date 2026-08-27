@@ -47,17 +47,18 @@ firmware from a SameBoy handoff -- the whole game, eight badges, Hall of Fame:
 ```
 game state   317509 frames, 0 mismatches, same final cycle as the movie header
 
-vram, oam, video regs, work RAM, APU regs, HRAM, IO, LY/STAT, IE, CPU,
-SRAM, MBC                        314721/314721 frames identical, all twelve
-screen                           314407/314721 frames identical
+screen, vram, oam, video regs, work RAM, APU regs, HRAM, IO, LY/STAT,
+IE, CPU, SRAM, MBC               314721/314721 frames identical, all thirteen
 ```
 
-Twelve of the thirteen columns are exact over the whole movie. The thirteenth is
-the screen, and what is left of it is 314 frames in two named classes: one pixel
-at a mid-line boundary, and a band of lines where SameBoy still shows the
-previous frame. `verify/tas/README.md` has the movie, the replay, and the
-analysis; `plan.md` §4 has the four faults this number came down through and
-the eight things that were tried and did nothing.
+All thirteen columns are exact over the whole movie, the screen included --
+five and a quarter hours of Pokemon Blue played to the credits with no
+measurement that separates the two emulators. The screen was the last to fall,
+436 frames wrong at the start and none at the end, and getting there meant
+replacing the renderer with SameBoy's own machine: a seven-state fetcher and
+two pixel FIFOs, stepped one dot at a time. `verify/tas/README.md` has the
+movie, the replay, and the analysis; `plan.md` §4 has the six faults it came
+down through and the ten things that were tried and did nothing.
 
 `verify/README.md` explains the two comparisons, accounts for every difference,
 and shows how to reproduce them:

@@ -47,22 +47,23 @@ rs-pokegb and neither should be "fixed" by copying it:
 | game state vs gambatte | frames 198–317694, 0 mismatches |
 | VRAM, OAM, video regs, work RAM | 314721/314721 frames each |
 | APU regs, HRAM, IO, LY/STAT, IE, CPU, SRAM, MBC | 314721/314721 frames each |
-| screen | 314407/314721 — 314 frames short, item A |
+| screen | 314721/314721 frames |
 
-Twelve of the thirteen columns are now exact over the whole movie. The
-thirteenth is the screen.
+All thirteen columns are exact over the whole movie, screen included: 317,695
+frames of Pokémon Blue, played to the credits, with no measurement that
+separates the two emulators.
 
 **Open items:**
 
 | # | item | count | cause |
 |---|---|---|---|
-| A | TAS screen frames | 314 | two classes, both named in §4: one pixel at a mid-line boundary, and a band of stale lines |
 | G | run starts at frame 198 | 12 | no boot ROM; the CGB LCD-enable transient of frames 186–197 is not reproduced, and heals by 198 |
 
 **Closed:**
 
 | # | item | how |
 |---|---|---|
+| A | TAS screen frames | the renderer is now SameBoy's fetcher and its two FIFOs, dot by dot, and WX lands three dots later than any other write (§4) |
 | B | TAS work-RAM frames 7862, 43676, 142096 | went away with the STAT/line-counter rewrite; 314721/314721 (§5.1) |
 | C | APU events off by 1–12 ticks | the 12-tick NR50 stamp went away with the EI delay; the two 1-tick sweep mutes are SameBoy's block quantisation, now named as such |
 | D | DMG work RAM frames 1–2 | starting from the `$100` handoff instead of a hand-seeded machine |
@@ -242,9 +243,9 @@ frames, and it heals on its own.
 
 ---
 
-## 4. The screen (item A)
+## 4. The screen (item A) — **closed**
 
-**436 → 314 frames.** The characterisation this section used to carry — "436
+**436 → 314 → 184 → 29 → 0 frames.** The characterisation this section used to carry — "436
 frames, one pixel each, a register written mid-scanline one pixel late where
 `SCX & 7 == 0` and the window is off" — was wrong, and it was wrong because it
 had never been looked at. It was inferred from frame *hashes*. A hash says two
@@ -307,41 +308,81 @@ the snapshot is taken partway down a frame that rs-pokegb never ran, and
 SameBoy shows white rather than half a picture. The dump now takes `bitmap`,
 and the loader sets `blank_frame` and whites the panel to match.
 
-### Still open: two classes, 314 frames
+### Fixed: the renderer was a loop over pixels, not a fetcher and a FIFO
 
-1. **One pixel, at a mid-line boundary** (4015, 6825, and most of the 314). The
-   register write itself is on the right cycle — the whole rest of the line
-   agrees — so rs-pokegb's pixel counter is one ahead of SameBoy's `lcd_x` at
-   that dot. Moving the line's start is not the answer: `FIRST_PIXEL + agb`
-   closes 4015 and 6825, opens 4000, and reopens three frames the object
-   penalty had closed, for 318 against 314. Whatever the dot is, it is
-   conditional on something the line carries.
-2. **A band of stale lines** (6896: lines 106–142). SameBoy shows the previous
-   frame's content there; rs-pokegb shows white. Not the blanking model —
-   blitting white while leaving the render target alone, which is what SameBoy
-   does, changes nothing measurable.
+**314 → 184 frames.** The remaining faults all had the same shape — content on
+one line shifted right by one or two pixels — and none of them had a fix inside
+a per-pixel renderer, because the thing being modelled is not a pixel counter.
+A scanline is a fetcher walking a 7-state machine (`GET_TILE`,
+`GET_TILE_DATA_LOWER`, `GET_TILE_DATA_HIGH`, `PUSH`, two dots each) feeding a
+16-deep pixel FIFO, and a second FIFO for objects overlaid on top. What a
+mid-line register write does to the picture depends on which state the fetcher
+is in and how full the FIFO is, and neither exists unless you build them.
+
+`src/main.rs` now carries that machine: `pil` (SameBoy's `position_in_line`, a
+`u8` that starts at −16), `lcd_x`, `fetch_state`, `bg_fifo`/`bg_size`,
+`oam_fifo`, and one `m3_dot` per dot that renders a pixel if it can and then
+advances the fetcher — the same order as `render_pixel_if_possible()` followed
+by `advance_fetcher_state_machine()`. The 8-pixel junk row at the start of mode
+3, the fractional-scroll discard rules for `pil` in [240, 247], the object
+fetch's wait-then-six-dots, the window restart that flushes the FIFO and costs a
+refill: all of them fall out of the machine rather than being special-cased.
+
+`MODE3_START = 91` is the dot the fetcher and both FIFOs start turning on. It is
+measured: 89 leaves 3 frames, 91 leaves none.
+
+### Fixed: WX reaches the LCD three dots after any other register
+
+**29 → 0 frames.** The last 29 frames shared one signature, and a dot-level
+trace of frame 40763 line 16 read it out directly. `PG_PXLOG` and `SB_PXLOG`
+dump one line per dot of one chosen scanline, from both emulators, in the same
+format:
+
+```
+sameboy                            rs-pokegb
+D 98  pil=0 x=0 fs=2 sz=6 wxr=7    D 100 pil=0 x=0 fs=2 sz=6 wxr=9
+D 99  pil=0 x=0 fs=1 sz=0 wxr=7    D 101 pil=1 x=1 fs=3 sz=5 wxr=9
+```
+
+(rs-pokegb's dot numbering runs two ahead of SameBoy's; the two traces are the
+same instant.) The game writes WX from 7 to 9 in the middle of the line.
+SameBoy still sees 7 when `pil` reaches 0, so `WX == pil + 7` holds and the
+window takes over there; rs-pokegb had already applied the write, missed the
+match, and triggered two pixels later — so its FIFO refill landed two pixels
+late and the rest of the line was shifted.
+
+WX is `GB_CONFLICT_WRITE_CPU` in `sm83_cpu.c`'s CGB map — one of the few
+registers where the CPU's write wins the cycle outright, and lands later than a
+plain write. rs-pokegb runs the PPU to `cycles - 1` for it instead of the usual
+`cycles - 4`. The three dots are measured, not derived: `-3` leaves the 29
+frames untouched, `-2` leaves one (299538), `-1` leaves none over all 314721.
 
 ### 4.1 Ruled out by measurement
 
 Each of these was tried against both tapes and produced no improvement. Do not
 re-try them without new evidence.
 
+The first block was measured against the per-pixel renderer §4 replaced; they
+are kept because each one is still a plausible-looking idea with a number
+against it.
+
 | tried | result |
 |---|---|
 | latching the map byte and fine `x` per 8-pixel group | **byte-identical** output on both tapes; Blue never moves SCX mid-line across a tile boundary |
-| `FIRST_PIXEL` 96, 97, 98, 100 | 99 is uniquely correct on DMG; 98 costs 4 frames, 100 costs 3 |
+| `FIRST_PIXEL` 96, 97, 98, 100 | 99 was uniquely correct on DMG; 98 cost 4 frames, 100 cost 3 |
 | `mode3_delay = SCX & 7` instead of `+ 1` | identical on both tapes |
-| object alignment term 4 or 6 instead of 5 | each costs 2 frames the 5 does not |
+| object alignment term 4 or 6 instead of 5 | each cost 2 frames the 5 did not |
 | no OAM scan on the first line after LCD enable | no-op on both tapes |
 | gating object *drawing* on `LCDC` bit 1 | no-op; Blue never clears it |
 | blitting white without wiping the render target | no-op |
-| `FIRST_PIXEL + 1` on AGB only | closes 4015 and 6825, opens 4000, and reopens 2895, 5119 and 5664 that the object penalty had closed: 318 frames against 314 |
+| `FIRST_PIXEL + 1` on AGB only | closed 4015 and 6825, opened 4000, and reopened 2895, 5119 and 5664 that the object penalty had closed: 318 frames against 314 |
 
-`Core/display.c:943`'s CGB-only `-1` in the fetcher's tile index remains the one
-untried lead with a mechanism behind it. It is not a one-line translation:
-`position_in_line` is the fetcher's position, which runs ahead of the pixel
-being pushed, so the `-1` compensates for a fetch phase rs-pokegb's per-pixel
-renderer does not have. Applying it to `x + SCX` shifts a whole tile column.
+Against the fetcher of §4:
+
+| tried | result |
+|---|---|
+| re-running the WY comparison on every WY or LCDC write | **catastrophic**: 15976 of the first 41583 AGB frames wrong, from frame 450 on. SameBoy's `wy_check` is scheduled to an 8-dot boundary and compares against `ly_for_comparison`; an immediate comparison is not an approximation of it. Measured on DMG only, where it was a no-op, and nearly shipped — always measure both tapes |
+| WX at `cycles - 3` (SameBoy's `WRITE_CPU`, translated literally) | leaves all 29 frames; `- 2` leaves one; `- 1` leaves none |
 
 ## 5. The remaining known divergences (items B, C) — **both closed**
 
@@ -455,6 +496,9 @@ demonstrably cannot close the gap.
   frame reads as ~9000 pixels wrong — which looks like a catastrophic
   rendering bug and is an unset environment variable.
 - **`sameboy_tester --length` is in seconds**, not frames.
+- **`SB_PXLOG`'s frame number is one behind the hash stream's.** The tester
+  increments `vblcount` in the v-blank callback, so the frame hashed as N is
+  drawn while `vblcount == N - 1`. Gate on `vblcount + 1 == pxlog_frame`.
 - **`pkill -f <pattern>` matches the agent's own shell.** Kill by PID, or
   `pkill -9 -x sameboy_tester`.
 - **`mkharness.py` splices by exact string match.** A silent `str.replace` that

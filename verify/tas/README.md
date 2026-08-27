@@ -184,21 +184,27 @@ side by side over the whole movie with the full thirteen-column frame hash of
 
 ```
 -- per frame, at 0x2024: 314721 samples in common
-   F screen       314407/314721 identical
-   T vram         O oam        R video regs   W wram      P apu regs
-   H hram         I io regs    L ly/stat      E ie        C cpu
-   S sram         M mbc                      all 314721/314721 identical
+   F screen       T vram       O oam          R video regs   W wram
+   P apu regs     H hram       I io regs      L ly/stat      E ie
+   C cpu          S sram       M mbc         all 314721/314721 identical
 ```
 
-Twelve of the thirteen are exact over the whole run. The screen is not, and
-`plan.md` §4 has the four faults that took it from 436 frames to 314 and the
-two classes that are left.
+All thirteen are exact over the whole run, screen included. The screen was the
+last to fall: 436 frames, then 314, then 184, then 29, then none. `plan.md` §4
+has all six faults, and what each one cost.
 
 **Reading a differing frame.** `SB_SDUMP`/`SB_SDUMP_TO` and
 `PG_SDUMP`/`PG_SDUMP_TO` write one byte per pixel per frame, indexed by the same
 frame number the hashes use, so a differing frame can be printed as digits side
 by side. `SB_RENDER=1` has to be set with it -- without it SameBoy never blits,
 its bitmap stays dark, and every frame reads as nine thousand pixels wrong.
+
+**Reading a differing line, dot by dot.** `SB_PXLOG=frame:line:path` and
+`PG_PXLOG=frame:line:path` dump one line per dot of mode 3 for one chosen
+scanline -- the fetcher state, the FIFO depth, `position_in_line`, `lcd_x` and
+the window registers -- plus one line per object fetch and one per pixel put on
+the panel. Pasted side by side they show the exact dot two renderers stop
+agreeing on. That is what closed the last 29 frames.
 
 ### The one thing that was wrong
 
