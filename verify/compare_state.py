@@ -64,9 +64,20 @@ def report(a, b, order, what):
         if not have:
             continue
         bad = [v for v in have if a[v][k] != b[v][k]]
+        note = ''
+        if k == 'L':
+            # SameBoy renders a line with objects or a window in one go and
+            # leaves STAT reading mode 3 for a flat 300 dots afterwards.  Nothing
+            # in the game can see that -- it only does it when the h-blank STAT
+            # interrupt is off -- but a sample taken straight out of the register
+            # can, and there is no dot for rs-pokegb to agree on.
+            batched = [v for v in bad if a[v].get('b') == '1']
+            bad = [v for v in bad if a[v].get('b') != '1']
+            if batched:
+                note = f"   ({len(batched)} more inside SameBoy's batched mode 3)"
         bad_total += len(bad)
         print(f"   {k} {NAMES[k]:11s} {len(have) - len(bad):7d}/{len(have)} identical"
-              + (f"   differs at {bad[:8]}" if bad else ""))
+              + (f"   differs at {bad[:8]}" if bad else "") + note)
     return bad_total
 
 

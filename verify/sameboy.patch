@@ -13,10 +13,22 @@ index 66263a9..f5122aa 100644
      if (likely((gb->key_bounce_timing[key] & 0x3FF) > 0x300)) return ret;
      uint16_t semi_random = ((((key << 5) + gb->div_counter) * 17) ^ ((gb->apu.apu_cycles + gb->display_cycles) * 13));
 diff --git a/Tester/main.c b/Tester/main.c
-index 3e6fd34..e2b503f 100755
+index 3e6fd34..87d2e2e 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
-@@ -1023,6 +1023,12 @@ int main(int argc, char **argv)
+@@ -277,6 +277,11 @@ static void sb_wide(GB_gameboy_t *gb, const char *kind, long index, uint16_t pc,
+     for (unsigned i = 0; i < 12; i++) printf("%02x", cb[i]);
+     printf("%04x %02x%02x %02x %02x", gb->div_counter, lb[0], lb[1], eb,
+            (unsigned)gb->mbc_rom_bank);
++    /* SameBoy only walks the fetcher dot by dot when something could see it;
++       otherwise it renders the line in one go and leaves mode 3 standing for a
++       flat 300 dots.  Say so, so the comparison can tell that apart from a real
++       disagreement about where mode 3 ends. */
++    printf(" b %d", gb->mode3_batching_length != 0);
+     if (with_sram) {
+         uint64_t sh = fnv(FNV0, gb->mbc_ram, gb->mbc_ram_size);
+         printf(" S %016llx", (unsigned long long)sh);
+@@ -1023,6 +1028,12 @@ int main(int argc, char **argv)
          { const char *w = getenv("SB_TEXT"); if (w) { textlog = strcmp(w, "-") ? fopen(w, "w") : stdout;
                const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
          { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }
