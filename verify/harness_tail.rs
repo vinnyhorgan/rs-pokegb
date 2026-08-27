@@ -48,6 +48,11 @@ static mut HWLIMIT: i64 = 1 << 40;
    the full trace gated to it. */
 const BLOCK_SIZE: u64 = 65536;
 static mut BLOCK: Option<std::io::BufWriter<std::fs::File>> = None;
+// Both runs start in different places -- SameBoy runs the boot ROM, rs-pokegb
+// does not -- so block hashing is armed at the first instruction whose PC is
+// PG_BLOCK_AT (default $100, the boot handoff).
+static mut BLOCK_ANCHOR: u16 = 0x100;
+static mut BLOCK_ARMED: bool = false;
 static mut BLOCK_HASH: u64 = FNV0;
 static mut BLOCK_INDEX: u64 = 0;
 static mut BLOCK_CYCLES: u64 = 0;
@@ -67,7 +72,7 @@ fn tas_apply(gb: &mut Gb, frame: i64) {
             for (i, c) in "DULRSTBA".chars().enumerate() {
                 k[i] = cmd.1.contains(c);
             }
-            gb.keys = k;
+            gb.set_keys(k);
             TAS_IDX += 1;
         }
     }
@@ -334,7 +339,11 @@ fn harness_step(gb: &mut Gb) {
         let want_exec = EXEC.is_some() && FRAME >= EXEC_FROM && (EXEC_TO < 0 || FRAME <= EXEC_TO);
         if want_exec || BLOCK.is_some() {
             let dispatching = gb.ime && gb.io[IF] & gb.io[IE] & 1 != 0;
-            if !gb.halt && !dispatching {
+            if BLOCK.is_some() && !BLOCK_ARMED && !gb.halt && !dispatching && gb.pc == BLOCK_ANCHOR {
+                BLOCK_ARMED = true;
+                LAST_CYCLE = now_cycles(gb);
+            }
+            if !gb.halt && !dispatching && (want_exec || BLOCK_ARMED) {
                 // One record per executed instruction.  The cycle goes out as a
                 // delta, not an absolute: rs-pokegb has no boot ROM, so the two
                 // machines agree on how long everything takes but not on when
@@ -354,7 +363,7 @@ fn harness_step(gb: &mut Gb) {
                     writeln!(f, "{} {:04x} {:02x} {:04x} {:04x} {:04x} {:04x} {:04x} {} {:04x}",
                         d, gb.pc, op, af, bc, de, hl, gb.sp, ime, gb.div()).unwrap();
                 }
-                if BLOCK.is_some() {
+                if BLOCK_ARMED {
                     let mut rec = [0u8; 20];
                     rec[0..4].copy_from_slice(&d.to_le_bytes());
                     rec[4..6].copy_from_slice(&gb.pc.to_le_bytes());
@@ -456,7 +465,7 @@ fn harness_step(gb: &mut Gb) {
                 k[i] = cmd.contains(c);
             }
             assert!(cmd == "." || cmd.chars().all(|c| "DULRSTBA".contains(c)), "unsupported {cmd}");
-            gb.keys = k;
+            gb.set_keys(k);
             IDX += 1;
             if IDX < SCRIPT.len() {
                 NEXT = SCRIPT[IDX].0.parse().unwrap();
@@ -501,6 +510,9 @@ fn main() {
         }
         if let Ok(p) = std::env::var("PG_BLOCK") {
             BLOCK = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+            if let Ok(v) = std::env::var("PG_BLOCK_AT") {
+                BLOCK_ANCHOR = u16::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
+            }
         }
         if let Ok(p) = std::env::var("PG_TRACE") {
             TRACE = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));

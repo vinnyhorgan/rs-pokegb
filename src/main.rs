@@ -128,6 +128,53 @@ impl Gb {
         [self.io[259], self.io[260]] = v.to_le_bytes();
     }
 
+    // FF00's low nibble is not computed when the CPU reads it: the matrix is
+    // wired to the register continuously, and a bit falling from 1 to 0 -- a key
+    // pressed, or a line becoming selected over a key already held -- raises the
+    // joypad interrupt.  Pokemon never enables it, but SameBoy still sets the
+    // flag, so IF only matches if this does too.
+    fn update_joyp(&mut self) {
+        let prev = self.io[256] & 15;
+        let k = self.keys.map(|k| k as u8);
+        let mut v = self.io[256] & 0xF0;
+        match (self.io[256] >> 4) & 3 {
+            // neither line is wired: everything reads as released
+            3 => v |= 0x0F,
+            2 => {
+                for i in 0..4 {
+                    v |= (1 - k[3 - i]) << i;
+                }
+                // Two opposing directions cannot be closed at once on real
+                // hardware, and games break when they are.
+                if v & 1 == 0 {
+                    v |= 2;
+                }
+                if v & 4 == 0 {
+                    v |= 8;
+                }
+            }
+            1 => {
+                for i in 0..4 {
+                    v |= (1 - k[7 - i]) << i;
+                }
+            }
+            _ => {
+                for i in 0..4 {
+                    v |= (1 - (k[3 - i] | k[7 - i])) << i;
+                }
+            }
+        }
+        if prev & !(v & 15) != 0 {
+            self.io[IF] |= 0x10;
+        }
+        self.io[256] = v | 0xC0;
+    }
+
+    fn set_keys(&mut self, keys: [bool; 8]) {
+        self.keys = keys;
+        self.update_joyp();
+    }
+
     fn r16(&self, i: usize) -> u16 {
         u16::from_le_bytes([self.reg8[2 * i], self.reg8[2 * i + 1]])
     }
@@ -242,18 +289,19 @@ impl Gb {
                         self.io[a & 511] |= val;
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
+                    if addr == 65280 {
+                        let changed = (self.io[256] ^ val) & 0x30 != 0;
+                        self.io[256] = (val & 0xF0) | (self.io[256] & 0x0F);
+                        if changed {
+                            self.update_joyp();
+                        }
+                        return self.io[256];
+                    }
                     self.io[a & 511] = val;
                 }
 
                 if addr == 65280 {
-                    let k = self.keys.map(|k| k as u8);
-                    return if self.io[256] & 16 == 0 {
-                        !(k[0] * 8 + k[1] * 4 + k[2] * 2 + k[3])
-                    } else if self.io[256] & 32 == 0 {
-                        !(k[4] * 8 + k[5] * 4 + k[6] * 2 + k[7])
-                    } else {
-                        255
-                    };
+                    return self.io[256];
                 }
                 if addr == 65345 {
                     // STAT mode: Pokemon polls for H-blank (0) in the wavy screen effect
@@ -822,7 +870,7 @@ impl ApplicationHandler for App {
             // A key released while the window is unfocused never reaches us, so
             // don't leave it stuck down.
             WindowEvent::Focused(false) => {
-                self.gb.keys = [false; 8];
+                self.gb.set_keys([false; 8]);
                 self.alt = false;
                 self.fast = false;
             }
@@ -853,7 +901,9 @@ impl ApplicationHandler for App {
                         KeyCode::KeyJ => 7,
                         _ => return,
                     };
-                    self.gb.keys[key] = event.state == ElementState::Pressed;
+                    let mut k = self.gb.keys;
+                    k[key] = event.state == ElementState::Pressed;
+                    self.gb.set_keys(k);
                 }
             }
 
