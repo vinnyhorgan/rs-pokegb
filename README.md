@@ -23,8 +23,9 @@ Oak's cutscene, into his lab):
 34734080 instructions in lockstep: same cycle, PC, opcode, AF BC DE HL SP, IME, DIV
 
 screen, VRAM, OAM, video regs, work RAM, APU regs, HRAM, IO, LY/STAT, IE,
-CPU, SRAM, MBC                 9500/9500 frames identical, all of them
-the same thirteen, sampled every 5000 instructions instead   6922/6922
+CPU, SRAM, MBC                    9500/9500 frames identical, all thirteen
+HRAM, IO, LY/STAT, IE, CPU, MBC, work RAM, VRAM, OAM, sampled every
+5000 instructions instead of once a frame            6922/6922, all nine
 
 1532747 of the 1532747 overlapping APU events are identical in kind, channel and value
 1532745 of those land on the same 2 MHz APU tick
