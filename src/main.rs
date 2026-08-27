@@ -93,6 +93,8 @@ struct Gb {
     mode3_delay: u16,
     // Pixels pushed out on this line so far, and dots the fetcher is stalled for.
     px: u8,
+    // the pixel whose objects have already paid for their fetch
+    obj_x: u8,
     stall: u8,
     // A DMG takes a few cycles to wire up the other half of the key matrix, and
     // during that window both halves are wired at once -- though the register
@@ -148,6 +150,7 @@ impl Gb {
             lcd_first: false,
             mode3_delay: 0,
             px: 0,
+            obj_x: 255,
             stall: 0,
             joyp_delay: 0,
             joyp_switch: 0,
@@ -561,6 +564,7 @@ impl Gb {
                     let d = (self.io[323] & 7) as u16;
                     self.mode3_delay = if d != 0 { d + 1 } else { 0 };
                     self.px = 0;
+                    self.obj_x = 255;
                     self.stall = 0;
                     self.window_on = false;
                 }
@@ -573,6 +577,36 @@ impl Gb {
                     && ly < 144 {
                     let x = self.px;
                     let lcdc = self.io[LCDC];
+                    // Every object on the line stops the background fetcher for
+                    // six dots while its two tile bytes are read, at the pixel
+                    // where it starts.  A CGB reads them whether or not objects
+                    // are enabled; a DMG skips the whole thing.
+                    if self.obj_x != x {
+                        self.obj_x = x;
+                        if lcdc & 2 != 0 || self.agb {
+                            let (mut n, mut pen, mut s) = (0, 0u8, 0);
+                            while s < 160 && n < 10 {
+                                if ly.wrapping_sub(self.io[s]).wrapping_add(16) < 8 {
+                                    n += 1;
+                                    if self.io[s + 1].saturating_sub(8) == x {
+                                        // The first object of the group also waits
+                                        // for the fetch already in flight to reach
+                                        // its last read; the ones behind it do not.
+                                        pen += if pen == 0 {
+                                            6 + 5u8.saturating_sub(x.wrapping_add(self.io[323]) & 7)
+                                        } else {
+                                            6
+                                        };
+                                    }
+                                }
+                                s += 4;
+                            }
+                            self.stall += pen;
+                        }
+                    }
+                    if self.stall != 0 {
+                        self.stall -= 1;
+                    } else {
                     let (scy, scx, wy, wx) = (self.io[322], self.io[323], self.io[330], self.io[331]);
 
                     // The window takes over the moment WX matches, and keeps its own
@@ -637,6 +671,7 @@ impl Gb {
                     self.px += 1;
                     if self.px == 160 && self.mode3_end == 0 {
                         self.mode3_end = self.ppu_dot - 2;
+                    }
                     }
                     }
                 }
