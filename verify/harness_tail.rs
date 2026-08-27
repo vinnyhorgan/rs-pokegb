@@ -37,6 +37,10 @@ static mut BLANKLCD: bool = false;
 static mut TAS: Vec<(i64, String)> = Vec::new();
 static mut TAS_IDX: usize = 0;
 static mut TRACE: Option<std::io::BufWriter<std::fs::File>> = None;
+/* Instruction-level trace, for finding the first cycle two emulators part. */
+static mut EXEC: Option<std::io::BufWriter<std::fs::File>> = None;
+static mut EXEC_FROM: i64 = 0;
+static mut EXEC_TO: i64 = -1;
 static mut HWLIMIT: i64 = 1 << 40;
 
 // The APU is run lazily, so TICK alone lags the CPU by up to an instruction.
@@ -213,6 +217,16 @@ fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
 // is a point both emulators reach in the same instruction, unlike "a frame".
 fn harness_step(gb: &mut Gb) {
     tas_clock(gb);
+    unsafe {
+        if EXEC.is_some() && FRAME >= EXEC_FROM && (EXEC_TO < 0 || FRAME <= EXEC_TO) {
+            let dispatching = gb.ime && gb.io[IF] & gb.io[IE] & 1 != 0;
+            if !gb.halt && !dispatching {
+                let c = now_cycles(gb);
+                let f = EXEC.as_mut().unwrap();
+                writeln!(f, "{} {:04x} {:04x}", c, gb.pc, gb.div()).unwrap();
+            }
+        }
+    }
     if gb.pc != 0x2024 {
         return;
     }
@@ -304,6 +318,11 @@ fn main() {
             TAS = w.chunks(2).map(|c| (c[0].parse().unwrap(), c[1].to_string())).collect();
         }
         if let Ok(f) = std::env::var("PG_HWFRAMES") { HWLIMIT = f.parse().unwrap(); }
+        if let Ok(p) = std::env::var("PG_EXEC") {
+            EXEC = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+            if let Ok(v) = std::env::var("PG_EXEC_FROM") { EXEC_FROM = v.parse().unwrap(); }
+            if let Ok(v) = std::env::var("PG_EXEC_TO") { EXEC_TO = v.parse().unwrap(); }
+        }
         if let Ok(p) = std::env::var("PG_TRACE") {
             TRACE = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
         }
