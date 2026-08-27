@@ -178,9 +178,19 @@ Hall of Fame. About 7 minutes.
 ## The deep comparison
 
 Matching Gambatte's game state says the movie plays; it says nothing about what
-the machine looked like while it did. `run/deep.sh` runs SameBoy and rs-pokegb
+the machine looked like while it did. `deep.sh` runs SameBoy and rs-pokegb
 side by side over the whole movie with the full thirteen-column frame hash of
 `verify/compare_state.py`:
+
+```
+verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   # ~16 min
+verify/tas/deep.sh --rs-only 42000                                  # ~70 s
+```
+
+`--rs-only` reuses the hash SameBoy already produced, which is the loop to
+iterate in -- SameBoy's side does not change unless the patch or the movie
+does. With a frame count it is fast enough to sweep a constant against.
+
 
 ```
 -- per frame, at 0x2024: 314721 samples in common
