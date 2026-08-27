@@ -270,12 +270,14 @@ at which each register is latched.
    compensates for a fetch phase rs-pokegb's per-pixel renderer does not have.
    Applying it directly to `x + SCX` shifts a whole tile column. It says where
    the difference lives, not what to type.
-2. **rs-pokegb reads SCX once per pixel; a fetcher reads it once per tile.** The
-   renderer recomputes `x_offset = x + SCX` for every pixel, so a mid-line SCX
-   write moves the very next pixel. On hardware the fetch that is already in
-   flight finishes with the old value and only the *next* tile sees the new one.
-   Latching the tile index at each 8-pixel group boundary expresses that without
-   a full FIFO.
+2. ~~**rs-pokegb reads SCX once per pixel; a fetcher reads it once per tile.**~~
+   **Tried, and it is a no-op.** The renderer was changed to latch the map byte,
+   the tile row and the fine `x` at each 8-pixel group boundary — SCX and SCY
+   sampled once per fetch, the eight pixels shifted out from the latch — which
+   is what a fetcher does. Both tapes came out *byte-identical*: 9500/9500
+   screens on DMG, and a TAS hash file that `cmp` reports as the same file. Blue
+   never moves SCX mid-line across a tile boundary, so fetch granularity is
+   invisible to it. The change was reverted; it bought nothing and cost lines.
 
 Ruled out by measurement, again, with the new instrument: `FIRST_PIXEL` is
 uniquely 99 on the DMG tape — 96, 97, 98 and 100 each cost between three and
