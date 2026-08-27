@@ -569,7 +569,7 @@ impl Gb {
             if self.halt && self.agb {
                 self.tick();
             }
-            self.io[IF] = 0;
+            self.io[IF] &= !1;
             self.halt = false;
             self.ime = false;
             self.cycles = self.cycles.wrapping_add(8);
