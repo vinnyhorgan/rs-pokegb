@@ -255,6 +255,26 @@ fetch/push alignment that a dot counter does not have.
 register, the window restart, sprite fetch abort and resume, and the exact dot
 at which each register is latched.
 
+**Two leads, both found with the widened instrument and neither yet followed:**
+
+1. **`Core/display.c:943`.** The background fetcher's tile index is
+   `(SCX + position_in_line + 8 - (GB_is_cgb(gb) && !during_object_fetch)) / 8`.
+   That `-1` is CGB-only, and the movie runs on AGB. It moves the tile boundary
+   one pixel, which is exactly the signature of the 436 — and it would not touch
+   the DMG tape at all, so it can be tried behind `Gb::agb` at no risk to
+   9500/9500.
+2. **rs-pokegb reads SCX once per pixel; a fetcher reads it once per tile.** The
+   renderer recomputes `x_offset = x + SCX` for every pixel, so a mid-line SCX
+   write moves the very next pixel. On hardware the fetch that is already in
+   flight finishes with the old value and only the *next* tile sees the new one.
+   Latching the tile index at each 8-pixel group boundary expresses that without
+   a full FIFO.
+
+Ruled out by measurement, again, with the new instrument: `FIRST_PIXEL` is
+uniquely 99 on the DMG tape — 96, 97, 98 and 100 each cost between three and
+five screen frames (1105, 1113, 1121, 2581, 3978). The base constant is not the
+lever.
+
 **How to do it without breaking everything:**
 
 1. Build it behind a flag with the current renderer retained, so both can run.
