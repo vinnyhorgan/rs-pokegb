@@ -151,22 +151,41 @@ first `DisableLCD` measures, which throws the first `Random_` call's carry and
 puts `hRandomAdd` permanently off by one. Snapshot at `$2024` -- the top of
 Pokémon's own v-blank handler, one frame later -- and that is behind us.
 
-From there rs-pokegb **follows the movie exactly from frame 204 to frame 3,713**:
-the whole intro, the naming screens, out of the bedroom, out of the house, into
-Pallet Town. Then it misses a press and wanders.
+From there rs-pokegb replays **the whole movie**:
 
-The divergence is pinned, and it is a cycle-timing difference, not a logic bug:
+```
+317491 frames compared | 0 mismatches | first=204 last=317694
+317694 t=11133349926 map=118 y=2 x=4 party=1 dex=5 badges=8 money=85502
+```
 
-| game v-blank | what happens |
-|---|---|
-| 1-47 | DIV at the v-blank handler's first instruction is **identical**, cycle for cycle |
-| 48 | rs-pokegb starts entering the handler 4 T-cycles (one M-cycle) early |
-| 79 | that 4 cycles straddles a DIV boundary in one `Random_` call; `hRandomAdd` is off by one, for good |
-| 449 | work RAM diverges |
-| 2928 / 3456 | OAM, then video RAM |
-| 3714 (hw) | a one-frame press lands on the wrong side of the game's poll, and the route is lost |
+Same final cycle count as Gambatte, which is the header's `CycleCount`; 8 badges,
+Hall of Fame. About 7 minutes.
 
-Four T-cycles is the size of a single M-cycle of quantisation -- rs-pokegb is in
-cycle-lockstep with SameBoy's **DMG**, and the movie was recorded on an **AGB**.
-Closing it means modelling CGB-family timing, which is a different project from
-this one.
+### The one thing that was wrong
+
+It used to die at frame 3,714. `SB_EXEC`/`PG_EXEC` dump one line per instruction
+(`cycle pc div`) from the handoff, and diffing them named it in a single pass:
+556,757 instructions cycle-identical, then
+
+```
+sameboy  17462732 20b3 76 75d4     <- 0x76 = HALT, in DelayFrame
+sameboy  17482024 0040 c3 c130
+rs       17482020 0040    c12c     <- 4 T-cycles early
+```
+
+A CGB/AGB samples the interrupt flags and *then* finishes the halted machine
+cycle before dispatching; a DMG does not. See `GB_cpu_run` in SameBoy's
+`Core/sm83_cpu.c`, where the halted advance is `GB_is_cgb(gb) ? 4 : 2` around
+the `interrupt_queue` read. rs-pokegb dispatched the instant it saw the flag.
+
+Four T-cycles is nothing until it lands on a DIV boundary inside a `Random_`
+call -- `Random_` reads `rDIV` live on every call, so the carry flips and
+`hRandomAdd` is wrong for the rest of the run.
+
+The fix is one `self.tick()`, behind `Gb::agb` (set by the handoff loader),
+because it is genuinely model-specific: running it unconditionally takes the DMG
+lockstep on `walk.txt` from 9498/9500 work-RAM frames down to 1397/9500. With
+the flag off, DMG is unchanged.
+
+Still open on DMG, and unrelated to the movie: the frame-2581 window pixel and
+the channel-3 wave-RAM DAC read, both in `../README.md`.
