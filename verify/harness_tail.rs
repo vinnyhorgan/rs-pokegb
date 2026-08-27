@@ -30,13 +30,14 @@ static mut DUMP: Vec<i64> = Vec::new();
 const FRAME_CYCLES: u64 = 70224;
 const MODE1_CYCLE: u64 = 144 * 456 - 2;
 
-static mut HWFRAME: i64 = -1;
+static mut HWFRAME: i64 = 0;
 static mut FRAME_START: u64 = 8;
 static mut BLIT_TIME: u64 = 70232;
 static mut BLANKLCD: bool = false;
 static mut TAS: Vec<(i64, String)> = Vec::new();
 static mut TAS_IDX: usize = 0;
 static mut TRACE: Option<std::io::BufWriter<std::fs::File>> = None;
+static mut HWLIMIT: i64 = 1 << 40;
 
 // The APU is run lazily, so TICK alone lags the CPU by up to an instruction.
 fn now_cycles(gb: &Gb) -> u64 {
@@ -73,14 +74,19 @@ fn tas_trace(gb: &Gb, frame: i64) {
     }
 }
 
+// A boundary ends the frame HWFRAME names -- log that one, then move to the
+// next and give it the movie's input, which is the order BizHawk uses.
 fn tas_boundary(gb: &mut Gb, at: u64) {
     unsafe {
         FRAME_START = at;
+        tas_trace(gb, HWFRAME);
         HWFRAME += 1;
         tas_apply(gb, HWFRAME);
-        tas_trace(gb, HWFRAME);
-        if HWFRAME >= LIMIT {
+        if HWFRAME >= HWLIMIT {
             if let Some(f) = &mut TRACE { f.flush().unwrap(); }
+            if let Some(f) = &mut OUT { f.flush().unwrap(); }
+            if let Some(f) = &mut APULOG { f.flush().unwrap(); }
+            if let Some(f) = &mut LCDLOG { f.flush().unwrap(); }
             std::process::exit(0);
         }
     }
@@ -297,6 +303,7 @@ fn main() {
             let w: Vec<&str> = t.split_whitespace().collect();
             TAS = w.chunks(2).map(|c| (c[0].parse().unwrap(), c[1].to_string())).collect();
         }
+        if let Ok(f) = std::env::var("PG_HWFRAMES") { HWLIMIT = f.parse().unwrap(); }
         if let Ok(p) = std::env::var("PG_TRACE") {
             TRACE = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
         }
@@ -332,6 +339,7 @@ fn main() {
                    regs[3] as u8, (regs[3] >> 8) as u8, regs[0] as u8, (regs[0] >> 8) as u8];
         gb.sp = regs[4];
         gb.ime = regs[5] != 0;
+        gb.pc = regs[6];
         let bytes = |k: &str| -> Vec<u8> {
             let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();
             let h = &l[k.len() + 1..];
@@ -344,6 +352,9 @@ fn main() {
         gb.io[0..160].copy_from_slice(&bytes("oam"));
         gb.video_ram.copy_from_slice(&bytes("vram"));
         gb.work_ram[0..0x2000].copy_from_slice(&bytes("wram"));
+        gb.ppu_dot = num("dot") as u16;
+        // the movie's held set for the frame the snapshot was taken in
+        unsafe { tas_apply(&mut gb, HWFRAME) };
         // FF03/FF04 hold rs-pokegb's 16-bit DIV, which the io blob just clobbered
         gb.set_div(num("div") as u16);
     }

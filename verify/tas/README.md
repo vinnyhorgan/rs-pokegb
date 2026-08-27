@@ -119,5 +119,54 @@ SB_TAS=wr.txt SB_TRACE=sb.txt SB_TRACE_EVERY=1 \
 python3 cmp.py gb.txt sb.txt
 ```
 
+Over the **whole movie**, all 317,695 frames, `cmp.py` reports **zero
+mismatches** in 314,781 sampled frames of map, coordinates, party size, Pokédex
+count, badges, money, in-battle flag and both joypad bytes. SameBoy ends the run
+in the Hall of Fame with 8 badges, exactly where Gambatte does. (`cmp.py` finds
+a best offset of -1: SameBoy tags a sample with the frame it is *in*, Gambatte
+with the frame it just *finished*. Same instant, different label.)
+
 Other knobs: `SB_PACE` logs every frame boundary, `SB_TEXT`/`SB_TEXT_EVERY` dump
-`wTileMap`, `SB_HANDOFF` writes the machine state at PC `$100` for rs-pokegb.
+`wTileMap`, `SB_HANDOFF` writes the machine state for rs-pokegb (`SB_HANDOFF_AT`
+picks the PC to snapshot at, default `$100`).
+
+## Replaying it under rs-pokegb
+
+rs-pokegb is a DMG emulator with no boot ROM, and this is an AGB movie booted
+through Nintendo firmware, so two things have to be handed to it:
+
+* **the machine.** `SB_HANDOFF` dumps registers, IO, HRAM, OAM, VRAM, WRAM, the
+  16-bit DIV counter, the PPU's position inside the scanline, and the state of
+  the frame clock. The harness starts from that instead of from a blank machine
+  at `$100`. DIV is the one that matters most -- `Random_` reads it live.
+* **the frame clock**, the same one described above, computed from LCDC writes.
+
+```
+sh replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
+```
+
+Snapshotting at `$100` does not work, and the reason is worth recording:
+rs-pokegb cannot reproduce the CGB LCD-enable transient that the game's very
+first `DisableLCD` measures, which throws the first `Random_` call's carry and
+puts `hRandomAdd` permanently off by one. Snapshot at `$2024` -- the top of
+Pokémon's own v-blank handler, one frame later -- and that is behind us.
+
+From there rs-pokegb **follows the movie exactly from frame 204 to frame 3,713**:
+the whole intro, the naming screens, out of the bedroom, out of the house, into
+Pallet Town. Then it misses a press and wanders.
+
+The divergence is pinned, and it is a cycle-timing difference, not a logic bug:
+
+| game v-blank | what happens |
+|---|---|
+| 1-47 | DIV at the v-blank handler's first instruction is **identical**, cycle for cycle |
+| 48 | rs-pokegb starts entering the handler 4 T-cycles (one M-cycle) early |
+| 79 | that 4 cycles straddles a DIV boundary in one `Random_` call; `hRandomAdd` is off by one, for good |
+| 449 | work RAM diverges |
+| 2928 / 3456 | OAM, then video RAM |
+| 3714 (hw) | a one-frame press lands on the wrong side of the game's poll, and the route is lost |
+
+Four T-cycles is the size of a single M-cycle of quantisation -- rs-pokegb is in
+cycle-lockstep with SameBoy's **DMG**, and the movie was recorded on an **AGB**.
+Closing it means modelling CGB-family timing, which is a different project from
+this one.
