@@ -446,6 +446,12 @@ impl Gb {
                         }
                         return self.io[256];
                     }
+                    // WX is one of the registers the CPU wins outright when it
+                    // writes into a cycle the LCD is reading: the CPU's value
+                    // lands, and it lands three dots later than any other write.
+                    if addr == 65355 && self.agb {
+                        self.ppu_run(self.cycles.wrapping_sub(1));
+                    }
                     self.io[a & 511] = val;
                 }
 
