@@ -1,3 +1,5 @@
 target/
 rom.gb
 rom.sav
+verify/tas/gbdrv
+verify/tas/run/
