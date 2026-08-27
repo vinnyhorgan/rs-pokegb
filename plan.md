@@ -306,7 +306,10 @@ and the loader sets `blank_frame` and whites the panel to match.
 1. **One pixel, at a mid-line boundary** (4015, 6825, and most of the 314). The
    register write itself is on the right cycle — the whole rest of the line
    agrees — so rs-pokegb's pixel counter is one ahead of SameBoy's `lcd_x` at
-   that dot. `FIRST_PIXEL + agb` closes 4015 and 6825 and opens 4000; see §4.1.
+   that dot. Moving the line's start is not the answer: `FIRST_PIXEL + agb`
+   closes 4015 and 6825, opens 4000, and reopens three frames the object
+   penalty had closed, for 318 against 314. Whatever the dot is, it is
+   conditional on something the line carries.
 2. **A band of stale lines** (6896: lines 106–142). SameBoy shows the previous
    frame's content there; rs-pokegb shows white. Not the blanking model —
    blitting white while leaving the render target alone, which is what SameBoy
@@ -326,7 +329,7 @@ re-try them without new evidence.
 | no OAM scan on the first line after LCD enable | no-op on both tapes |
 | gating object *drawing* on `LCDC` bit 1 | no-op; Blue never clears it |
 | blitting white without wiping the render target | no-op |
-| `FIRST_PIXEL + 1` on AGB only | closes 4015 and 6825, opens 4000 — net effect over the whole movie is the open question |
+| `FIRST_PIXEL + 1` on AGB only | closes 4015 and 6825, opens 4000, and reopens 2895, 5119 and 5664 that the object penalty had closed: 318 frames against 314 |
 
 `Core/display.c:943`'s CGB-only `-1` in the fetcher's tile index remains the one
 untried lead with a mechanism behind it. It is not a one-line translation:
