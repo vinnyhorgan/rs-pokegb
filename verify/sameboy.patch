@@ -13,7 +13,7 @@ index 66263a9..f5122aa 100644
      if (likely((gb->key_bounce_timing[key] & 0x3FF) > 0x300)) return ret;
      uint16_t semi_random = ((((key << 5) + gb->div_counter) * 17) ^ ((gb->apu.apu_cycles + gb->display_cycles) * 13));
 diff --git a/Tester/main.c b/Tester/main.c
-index 3e6fd34..87d2e2e 100755
+index 3e6fd34..242fd4a 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -277,6 +277,11 @@ static void sb_wide(GB_gameboy_t *gb, const char *kind, long index, uint16_t pc,
@@ -28,7 +28,23 @@ index 3e6fd34..87d2e2e 100755
      if (with_sram) {
          uint64_t sh = fnv(FNV0, gb->mbc_ram, gb->mbc_ram_size);
          printf(" S %016llx", (unsigned long long)sh);
-@@ -1023,6 +1028,12 @@ int main(int argc, char **argv)
+@@ -559,6 +564,15 @@ static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp, uint16_t pc)
+     for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->vram[i]);
+     fprintf(f, "\nwram ");
+     for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->ram[i]);
++    /* The cartridge: which banks are selected and what is in the save RAM.
++       Without these rs-pokegb starts on ROM bank 1 with a blank battery. */
++    fprintf(f, "\nmbc %u %u\n", (unsigned)gb->mbc_rom_bank, (unsigned)gb->mbc_ram_bank);
++    fprintf(f, "sram ");
++    for (size_t i = 0; i < gb->mbc_ram_size; i++) fprintf(f, "%02x", gb->mbc_ram[i]);
++    /* The panel, as the four DMG shades: the frame on it was drawn before the
++       snapshot and rs-pokegb has no way to redraw it. */
++    fprintf(f, "\nscreen ");
++    for (unsigned i = 0; i < 160 * 144; i++) fprintf(f, "%d", sb_shade(gb, gb->screen[i]));
+     fprintf(f, "\n");
+     fclose(f);
+ }
+@@ -1023,6 +1037,12 @@ int main(int argc, char **argv)
          { const char *w = getenv("SB_TEXT"); if (w) { textlog = strcmp(w, "-") ? fopen(w, "w") : stdout;
                const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
          { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }

@@ -565,6 +565,24 @@ fn main() {
         // the dot it names is measured from the point rs-pokegb calls present().
         gb.ppu_dot = (num("dot") as u16 + VBLANK_DOT - 1) % 456 + 1;
         gb.line = gb.io[LY];
+        // The cartridge: which banks are selected, what the battery holds, and
+        // the frame already on the panel.
+        if let Some(l) = text.lines().find(|l| l.starts_with("mbc ")) {
+            let v: Vec<usize> = l[4..].split_whitespace().map(|x| x.parse().unwrap()).collect();
+            gb.rom1 = v[0] << 14;
+            gb.extrambank = (v[1] & 3) << 13;
+        }
+        if text.lines().any(|l| l.starts_with("sram ")) {
+            let sram = bytes("sram");
+            let n = sram.len().min(gb.extram.len());
+            gb.extram[..n].copy_from_slice(&sram[..n]);
+        }
+        if let Some(l) = text.lines().find(|l| l.starts_with("screen ")) {
+            for (i, c) in l[7..].bytes().enumerate() {
+                gb.frame_buffer[i] = PALETTE[(c - b'0') as usize & 3];
+            }
+            gb.screen = gb.frame_buffer;
+        }
         // the movie's held set for the frame the snapshot was taken in
         unsafe { tas_apply(&mut gb, HWFRAME) };
         // FF03/FF04 hold rs-pokegb's 16-bit DIV, which the io blob just clobbered
