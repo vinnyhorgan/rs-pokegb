@@ -47,6 +47,11 @@ struct Gb {
     pc: u16,
     sp: u16,
     ime: bool,
+    // EI does not take effect until after the instruction that follows it, so
+    // an interrupt pending at that moment still gets one more instruction in
+    // first.  Pokemon's v-blank handler ends in EI/RET, so this lands on every
+    // frame of the game.
+    ei_delay: bool,
     halt: bool,
     // A CGB/AGB finishes the halted machine cycle before it dispatches an
     // interrupt; a DMG does not.  The MrWint movie was recorded on an AGB.
@@ -88,6 +93,7 @@ impl Gb {
             pc: 256,
             sp: 65534,
             ime: false,
+            ei_delay: false,
             halt: false,
             agb: false,
             blank_frame: false,
@@ -506,7 +512,12 @@ impl Gb {
     }
 
     fn step(&mut self) {
-        if self.ime && self.io[IF] & self.io[IE] & 1 != 0 {
+        let ime = self.ime;
+        if self.ei_delay {
+            self.ime = true;
+            self.ei_delay = false;
+        }
+        if ime && self.io[IF] & self.io[IE] & 1 != 0 {
             if self.halt && self.agb {
                 self.tick();
             }
@@ -737,7 +748,9 @@ impl Gb {
 
                 0xE9 => self.pc = self.hl(), // JP HL
 
-                0xF3 | 0xFB => self.ime = opcode != 0xF3, // DI / EI
+                // DI takes effect at once; EI only after the next instruction
+                0xF3 => self.ime = false,
+                0xFB => self.ei_delay = !self.ime,
 
                 0xF8 => {
                     // LD HL, SP + i8
