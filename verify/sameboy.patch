@@ -257,7 +257,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..12d4e32 100755
+index 3519687..ebd30ce 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -268,7 +268,7 @@ index 3519687..12d4e32 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,8 +124,434 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,521 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
@@ -347,11 +347,96 @@ index 3519687..12d4e32 100755
 +    return (r + g + b) > 330 ? 1 : 2;
 +}
 +
++/* The IO registers rs-pokegb actually models, in a fixed order.  LY and STAT
++   are deliberately not here: both emulators evaluate the PPU lazily, so those
++   two get their own column (L) where a phase difference names itself instead
++   of poisoning everything else.  DIV is not here either -- the full 16-bit
++   counter is compared in C, which is strictly stronger than FF04. */
++static const int sb_io_set[] = {
++    GB_IO_JOYP, GB_IO_SB, GB_IO_TIMA, GB_IO_TMA, GB_IO_TAC, GB_IO_IF,
++    GB_IO_LCDC, GB_IO_SCY, GB_IO_SCX, GB_IO_LYC, GB_IO_DMA, GB_IO_BGP,
++    GB_IO_OBP0, GB_IO_OBP1, GB_IO_WY, GB_IO_WX,
++};
++
++static void sb_io_bytes(GB_gameboy_t *gb, uint8_t *out)
++{
++    for (unsigned i = 0; i < sizeof sb_io_set / sizeof *sb_io_set; i++) {
++        uint8_t v = gb->io_registers[sb_io_set[i]];
++        /* Only the two select bits of the joypad register are written; the rest
++           is the key matrix, which the tape drives separately. */
++        if (sb_io_set[i] == GB_IO_JOYP) v &= 0x30;
++        if (sb_io_set[i] == GB_IO_IF)   v &= 0x1F;
++        out[i] = v;
++    }
++}
++
++/* Everything the narrow six-hash sample used to miss.  Emitted as separate
++   columns so a failure names the region rather than just saying "something". */
++static void sb_wide(GB_gameboy_t *gb, const char *kind, long index, uint16_t pc, int with_sram)
++{
++    uint8_t iob[sizeof sb_io_set / sizeof *sb_io_set];
++    sb_io_bytes(gb, iob);
++    uint64_t hh = fnv(FNV0, gb->hram, sizeof gb->hram);
++    uint64_t ih = fnv(FNV0, iob, sizeof iob);
++    uint8_t lb[2] = { gb->io_registers[GB_IO_LY],
++                      (uint8_t)(gb->io_registers[GB_IO_STAT] & 3) };
++    uint64_t lh = fnv(FNV0, lb, 2);
++    uint8_t eb = gb->interrupt_enable;
++    uint64_t eh = fnv(FNV0, &eb, 1);
++    uint8_t cb[12];
++    for (int i = 0; i < 5; i++) {
++        cb[i * 2] = gb->registers[i];
++        cb[i * 2 + 1] = gb->registers[i] >> 8;
++    }
++    cb[10] = gb->ime;
++    cb[11] = 0;
++    uint64_t ch = fnv(FNV0, cb, 12);
++    ch = fnv(ch, (const uint8_t *)&gb->div_counter, 2);
++    uint8_t mb[3] = { (uint8_t)gb->mbc_rom_bank, (uint8_t)(gb->mbc_rom_bank >> 8),
++                      gb->mbc_ram_bank };
++    uint64_t mh = fnv(FNV0, mb, 3);
++    printf("%s %ld H %016llx I %016llx L %016llx E %016llx C %016llx M %016llx",
++           kind, index, (unsigned long long)hh, (unsigned long long)ih,
++           (unsigned long long)lh, (unsigned long long)eh,
++           (unsigned long long)ch, (unsigned long long)mh);
++    /* The small columns go out in the clear as well: they are what a failure
++       has to be read in, and hashing them only to dump them again later is a
++       round trip through a second run of an eight-minute emulator. */
++    printf(" pc %04x raw ", pc);
++    for (unsigned i = 0; i < sizeof iob; i++) printf("%02x", iob[i]);
++    putchar(' ');
++    for (unsigned i = 0; i < 12; i++) printf("%02x", cb[i]);
++    printf("%04x %02x%02x %02x %02x", gb->div_counter, lb[0], lb[1], eb,
++           (unsigned)gb->mbc_rom_bank);
++    if (with_sram) {
++        uint64_t sh = fnv(FNV0, gb->mbc_ram, gb->mbc_ram_size);
++        printf(" S %016llx", (unsigned long long)sh);
++    }
++    else {
++        uint64_t wh = fnv(FNV0, gb->ram, 0x2000);
++        uint64_t th = fnv(FNV0, gb->vram, 0x2000);
++        uint64_t oh = fnv(FNV0, gb->oam, 160);
++        printf(" W %016llx T %016llx O %016llx", (unsigned long long)wh,
++               (unsigned long long)th, (unsigned long long)oh);
++    }
++    putchar('\n');
++}
++
++/* One sample per frame is one sample per ~70000 cycles, which cannot see a
++   divergence that heals before the next v-blank.  This second stream fires
++   every SB_SAMPLE instructions from the first $2024, so its phase inside the
++   frame walks and eventually covers the whole of it. */
++static long sample_every = 0, sample_count = -1, sample_index = 0;
++
 +/* Both emulators sample the machine at the top of Pokemon's v-blank handler,
 +   which is a point they reach on the same instruction. */
 +static void exec_cb(GB_gameboy_t *gb, uint16_t a, uint8_t op)
 +{
 +    sb_apu_reset(gb, a);
++    if (sample_count >= 0 && ++sample_count >= sample_every) {
++        sample_count = 0;
++        sb_wide(gb, "Y", ++sample_index, a, 0);
++    }
 +    if (execlog && vblcount >= exec_from && (exec_to < 0 || vblcount <= exec_to))
 +        fprintf(execlog, "%llu %04x %02x %04x\n",
 +                (unsigned long long)(GB_sb_apu_tick * 2), a, op, gb->div_counter);
@@ -395,6 +480,8 @@ index 3519687..12d4e32 100755
 +        printf("F %ld %016llx div %02x divc %04x rng %02x %02x\n", vblcount,
 +               (unsigned long long)h, GB_read_memory(gb, 0xFF04), gb->div_counter,
 +               gb->hram[0xffd3 - 0xff80], gb->hram[0xffd4 - 0xff80]);
++        sb_wide(gb, "X", vblcount, a, 1);
++        if (sample_every && sample_count < 0) { sample_count = 0; sample_index = 0; }
 +    }
 +
 +    {
@@ -703,7 +790,7 @@ index 3519687..12d4e32 100755
      /* Detect common crashes and stop the test early */
      if (frames < test_length - 1) {
          if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
-@@ -291,7 +718,7 @@ int main(int argc, char **argv)
+@@ -291,7 +805,7 @@ int main(int argc, char **argv)
      fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
  
      if (argc == 1) {
@@ -712,7 +799,7 @@ index 3519687..12d4e32 100755
  #ifndef _WIN32
                          " [--jobs number of tests to run simultaneously]"
  #endif
-@@ -306,6 +733,7 @@ int main(int argc, char **argv)
+@@ -306,6 +820,7 @@ int main(int argc, char **argv)
  
      bool dmg = false;
      bool sgb = false;
@@ -720,7 +807,7 @@ index 3519687..12d4e32 100755
      bool sav = false;
      const char *boot_rom_path = NULL;
      
-@@ -326,6 +754,14 @@ int main(int argc, char **argv)
+@@ -326,6 +841,14 @@ int main(int argc, char **argv)
              continue;
          }
          
@@ -735,7 +822,7 @@ index 3519687..12d4e32 100755
          if (strcmp(argv[i], "--cgb") == 0) {
              fprintf(stderr, "Using CGB mode\n");
              dmg = false;
-@@ -417,6 +853,13 @@ int main(int argc, char **argv)
+@@ -417,6 +940,13 @@ int main(int argc, char **argv)
                  exit(1);
              }
          }
@@ -749,7 +836,7 @@ index 3519687..12d4e32 100755
          else {
              GB_init(&gb, GB_MODEL_CGB_E);
              if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
-@@ -426,8 +869,21 @@ int main(int argc, char **argv)
+@@ -426,8 +956,22 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -764,6 +851,7 @@ index 3519687..12d4e32 100755
 +        { const char *w = getenv("SB_TEXT"); if (w) { textlog = strcmp(w, "-") ? fopen(w, "w") : stdout;
 +              const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
 +        { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }
++        { const char *w = getenv("SB_SAMPLE"); if (w) sample_every = atol(w); }
 +        { const char *w = getenv("SB_EXEC"); if (w) { execlog = fopen(w, "w");
 +              const char *a = getenv("SB_EXEC_FROM"); if (a) exec_from = atol(a);
 +              const char *b = getenv("SB_EXEC_TO"); if (b) exec_to = atol(b); } }
@@ -771,7 +859,7 @@ index 3519687..12d4e32 100755
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +894,7 @@ int main(int argc, char **argv)
+@@ -438,6 +982,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -779,7 +867,7 @@ index 3519687..12d4e32 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,11 +955,13 @@ int main(int argc, char **argv)
+@@ -498,11 +1043,13 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -794,7 +882,7 @@ index 3519687..12d4e32 100755
              if (cycles >= 139810) { /* Approximately 1/60 a second. Intentionally not the actual length of a frame. */
                  handle_buttons(&gb);
                  cycles -= 139810;
-@@ -532,6 +991,11 @@ int main(int argc, char **argv)
+@@ -532,6 +1079,11 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif

@@ -213,6 +213,78 @@ fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
     h
 }
 
+// The IO registers rs-pokegb actually models, as indices into gb.io (FF00 is
+// 256).  LY and STAT are deliberately not here: both emulators evaluate the PPU
+// lazily, so those two get their own column (L) where a phase difference names
+// itself instead of poisoning everything else.  DIV is not here either -- the
+// full 16-bit counter goes in C, which is strictly stronger than FF04.
+const IO_SET: [usize; 16] = [
+    256, 257, 261, 262, 263, 271,
+    320, 322, 323, 325, 326, 327, 328, 329, 330, 331,
+];
+
+// Everything the narrow six-hash sample used to miss.  Emitted as separate
+// columns so a failure names the region rather than just saying "something".
+fn harness_wide(gb: &Gb, kind: &str, index: i64, with_sram: bool) {
+    unsafe {
+        let out = OUT.as_mut().unwrap();
+        let hh = fnv(gb.io[384..511].iter().copied());
+        let ih = fnv(IO_SET.iter().map(|&i| match i {
+            // only the two select bits of the joypad register are written; the
+            // rest is the key matrix, which the tape drives separately
+            256 => gb.io[i] & 0x30,
+            271 => gb.io[i] & 0x1F,
+            _ => gb.io[i],
+        }));
+        // the same expression the CPU's STAT read uses, minus the enable bits
+        // rs-pokegb does not model
+        let mode = if gb.io[LY] > 143 { 1 } else if gb.ppu_dot < 252 { 3 } else { 0 };
+        let lh = fnv([gb.io[LY], mode].into_iter());
+        let eh = fnv([gb.io[IE]].into_iter());
+        // reg8 is laid out C B E D L H F A; SameBoy's order is AF BC DE HL SP
+        let ch = fnv([gb.reg8[6], gb.reg8[7], gb.reg8[0], gb.reg8[1],
+                      gb.reg8[2], gb.reg8[3], gb.reg8[4], gb.reg8[5],
+                      gb.sp as u8, (gb.sp >> 8) as u8, gb.ime as u8, 0,
+                      gb.div() as u8, (gb.div() >> 8) as u8].into_iter());
+        let bank = (gb.rom1 >> 14) & 0x7F;
+        let mh = fnv([bank as u8, (bank >> 8) as u8, (gb.extrambank >> 13) as u8].into_iter());
+        write!(out, "{} {} H {:016x} I {:016x} L {:016x} E {:016x} C {:016x} M {:016x}",
+            kind, index, hh, ih, lh, eh, ch, mh).unwrap();
+        // The small columns go out in the clear as well: they are what a failure
+        // has to be read in, and hashing them only to dump them again later is a
+        // round trip through a second run of a seven-minute emulator.
+        write!(out, " pc {:04x} raw ", gb.pc).unwrap();
+        for &i in IO_SET.iter() {
+            let v = match i { 256 => gb.io[i] & 0x30, 271 => gb.io[i] & 0x1F, _ => gb.io[i] };
+            write!(out, "{:02x}", v).unwrap();
+        }
+        write!(out, " ").unwrap();
+        for b in [gb.reg8[6], gb.reg8[7], gb.reg8[0], gb.reg8[1], gb.reg8[2], gb.reg8[3],
+                  gb.reg8[4], gb.reg8[5], gb.sp as u8, (gb.sp >> 8) as u8, gb.ime as u8, 0] {
+            write!(out, "{:02x}", b).unwrap();
+        }
+        write!(out, "{:04x} {:02x}{:02x} {:02x} {:02x}",
+            gb.div(), gb.io[LY], mode, gb.io[IE], bank).unwrap();
+        if with_sram {
+            write!(out, " S {:016x}", fnv(gb.extram.iter().copied())).unwrap();
+        } else {
+            write!(out, " W {:016x} T {:016x} O {:016x}",
+                fnv(gb.work_ram[0..8192].iter().copied()),
+                fnv(gb.video_ram.into_iter()),
+                fnv(gb.io[0..160].iter().copied())).unwrap();
+        }
+        writeln!(out).unwrap();
+    }
+}
+
+// One sample per frame is one sample per ~70000 cycles, which cannot see a
+// divergence that heals before the next v-blank.  This second stream fires
+// every PG_SAMPLE instructions from the first $2024, so its phase inside the
+// frame walks and eventually covers the whole of it.
+static mut SAMPLE_EVERY: i64 = 0;
+static mut SAMPLE_COUNT: i64 = -1;
+static mut SAMPLE_INDEX: i64 = 0;
+
 // Hashes are taken at PC 0x2024 -- the top of Pokemon's v-blank handler, which
 // is a point both emulators reach in the same instruction, unlike "a frame".
 fn harness_step(gb: &mut Gb) {
@@ -224,6 +296,17 @@ fn harness_step(gb: &mut Gb) {
                 let c = now_cycles(gb);
                 let f = EXEC.as_mut().unwrap();
                 writeln!(f, "{} {:04x} {:04x}", c, gb.pc, gb.div()).unwrap();
+            }
+        }
+    }
+    unsafe {
+        let dispatching = gb.ime && gb.io[IF] & gb.io[IE] & 1 != 0;
+        if SAMPLE_COUNT >= 0 && !gb.halt && !dispatching {
+            SAMPLE_COUNT += 1;
+            if SAMPLE_COUNT >= SAMPLE_EVERY {
+                SAMPLE_COUNT = 0;
+                SAMPLE_INDEX += 1;
+                harness_wide(gb, "Y", SAMPLE_INDEX, false);
             }
         }
     }
@@ -265,6 +348,8 @@ fn harness_step(gb: &mut Gb) {
         writeln!(out, "T {} {:016x} O {:016x} R {:016x} W {:016x}", FRAME, th, oh, rh, wh).unwrap();
         writeln!(out, "F {} {:016x} div {:02x} divc {:04x} rng {:02x} {:02x}",
             FRAME, sh, gb.io[260], gb.div(), gb.io[467], gb.io[468]).unwrap();
+        harness_wide(gb, "X", FRAME, true);
+        if SAMPLE_EVERY != 0 && SAMPLE_COUNT < 0 { SAMPLE_COUNT = 0; SAMPLE_INDEX = 0; }
 
         if let Some((c, f)) = &mut WAV {
             let mut buf = Vec::new();
@@ -317,6 +402,7 @@ fn main() {
             if !SCRIPT.is_empty() { NEXT = SCRIPT[0].0.parse().unwrap(); }
         }
         if let Ok(f) = std::env::var("PG_FRAMES") { LIMIT = f.parse().unwrap(); }
+        if let Ok(f) = std::env::var("PG_SAMPLE") { SAMPLE_EVERY = f.parse().unwrap(); }
         if let Ok(d) = std::env::var("PG_DUMP") {
             DUMP = d.split(',').map(|v| v.parse().unwrap()).collect();
         }
@@ -344,7 +430,7 @@ fn main() {
     let rom = std::fs::read("rom.gb").unwrap();
     let extram = match std::env::var("PG_SAV") {
         Ok(p) => std::fs::read(p).unwrap(),
-        Err(_) => vec![0; 32768],
+        Err(_) => vec![0xFF; 32768],
     };
     let mut gb = Gb::new(rom, extram);
     // rs-pokegb has no boot ROM, so start it where the AGB firmware left off:
