@@ -105,6 +105,12 @@ gain ratio rs-pokegb/SameBoy  0.9991
 waveform correlation          0.9956
 ```
 
+That whole summary is checked in as `verify/expected.txt`, and `run.sh` diffs
+its own output against it. Every number in it is deterministic, so a comparison
+that quietly stops covering something -- a stream that starts aligning fewer
+samples, a column that drops out -- shows up as a diff rather than as another
+line reading "identical".
+
 Two measurements are not identical, and neither is an emulation difference.
 Both are places where the reference deliberately stops being cycle-exact.
 
@@ -118,8 +124,9 @@ Both are places where the reference deliberately stops being cycle-exact.
   those samples, and `compare_state.py` counts them separately rather than
   calling them wrong. Everything SameBoy *does* resolve -- mode 0 for the first
   three dots of a line, the OAM scan from dot 4, mode 3 from dot 84 for
-  `167 + SCX & 7` dots, mode 0 for a dark panel, and no OAM scan at all on the
-  first line after the LCD is switched back on -- rs-pokegb reproduces exactly.
+  `167 + SCX & 7` dots plus whatever the objects on the line cost the fetcher,
+  mode 0 for a dark panel, and no OAM scan at all on the first line after the
+  LCD is switched back on -- rs-pokegb reproduces exactly.
 
 * **Two `S 0 0` events one APU tick early.** Channel 1 being silenced by the
   sweep unit's overflow check. SameBoy applies a whole `GB_apu_run` block's worth
@@ -135,6 +142,23 @@ is a reconstruction of what a console's analog output stage does to the signal,
 not emulation of the Game Boy, and a `rand()` cannot be matched.
 
 ## What it took to get here
+
+* **The object fetch penalty.** The background fetcher stops for six dots per
+  object on the line while the object's two tile bytes are read, and the first
+  object of a group waits additionally for the fetch already in flight to reach
+  its last read -- `6 + max(0, 5 - ((x + SCX) & 7))`. rs-pokegb charged nothing,
+  so every pixel after the first object on a line was drawn early. It is
+  invisible on this tape's frame hashes and worth 122 frames on the movie; the
+  only thing it changes here is that a quarter of the STAT samples that used to
+  fall inside SameBoy's batched mode 3 now land outside it and agree exactly.
+
+* **The OAM scan is a walk, not a lookup.** Mode 2 reads two bytes every two
+  dots and keeps what it finds; the line is then drawn from that list. The part
+  that matters is that the scan reads its Y and X over a bus an OAM DMA holds,
+  and does not wait for it: while a transfer is running and the CPU is awake to
+  keep it going, every object is matched against the last pair the scan managed
+  to read. Blue's DMA routine spins in HRAM rather than halting, so a line the
+  transfer crosses comes out with no objects on it at all.
 
 * **The EI delay.** `EI` enables interrupts only after the instruction that
   follows it, so an interrupt already pending gets one more instruction in
