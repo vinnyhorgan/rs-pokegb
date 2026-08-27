@@ -564,6 +564,7 @@ fn main() {
         // SameBoy stamps the snapshot with cycles since its v-blank callback, so
         // the dot it names is measured from the point rs-pokegb calls present().
         gb.ppu_dot = (num("dot") as u16 + VBLANK_DOT - 1) % 456 + 1;
+        gb.line = gb.io[LY];
         // the movie's held set for the frame the snapshot was taken in
         unsafe { tas_apply(&mut gb, HWFRAME) };
         // FF03/FF04 hold rs-pokegb's 16-bit DIV, which the io blob just clobbered

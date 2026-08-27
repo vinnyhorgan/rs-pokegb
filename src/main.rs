@@ -19,6 +19,11 @@ const WINDOW_STALL: u8 = 6;
 // the first pixel leaves it twelve dots after that.
 const LY_DOT: u16 = 3;
 const VBLANK_DOT: u16 = 5;
+// Where the OAM scan begins and where mode 3 takes over from it.
+const MODE2_DOT: u16 = 4;
+const MODE3_DOT: u16 = 84;
+// Mode 3 lasts this many dots when nothing extends it, plus SCX & 7.
+const MODE3_LEN: u16 = 172;
 const SCX_LATCH: u16 = 87;
 // Where the counter restarts when the LCD is switched back on: seven dots short
 // of a line boundary, so that the first LY move lands a full line later.
@@ -68,6 +73,20 @@ struct Gb {
     blank_frame: bool,
     since_present: u32,
     ppu_dot: u16,
+    // The line the PPU is on, which is not always what LY reads: line 153 shows
+    // its own number for four dots and then reads as line 0 for the rest of it.
+    line: u8,
+    // Set on the line WY names and held until v-blank, which is what decides
+    // whether the window can take over at all.
+    wy_trig: bool,
+    // What the line looks like to the fetcher, sampled when mode 3 opens: how
+    // many objects are on it and whether the window is armed.  Both make mode 3
+    // run long, and the dot mode 0 finally starts on is remembered here.
+    n_objs: u8,
+    mode3_end: u16,
+    // The line the PPU starts on when the LCD is switched back on skips the OAM
+    // scan: it reports mode 0 where every other line reports mode 2.
+    lcd_first: bool,
     // Mode 3 begins by fetching a whole tile and discarding SCX & 7 pixels of it,
     // so every pixel on the line leaves the fetcher that many dots late.  It only
     // shows when a video register is written mid-line.
@@ -122,6 +141,11 @@ impl Gb {
             blank_frame: false,
             since_present: 0,
             ppu_dot: LCD_START_DOT,
+            line: 0,
+            wy_trig: false,
+            n_objs: 0,
+            mode3_end: 0,
+            lcd_first: false,
             mode3_delay: 0,
             px: 0,
             stall: 0,
@@ -178,12 +202,21 @@ impl Gb {
         }
     }
 
+    // Mode 0 for the first three dots of a line, then the OAM scan, then mode 3
+    // until the last pixel has left the fetcher, then mode 0 again.
     fn stat_mode(&self) -> u8 {
-        if self.io[LY] > 143 {
+        if self.io[LCDC] & 128 == 0 {
+            // A dark panel reports mode 0, whatever the counters say
+            0
+        } else if self.line > 144 || (self.line == 144 && self.ppu_dot >= VBLANK_DOT) {
             1
-        } else if self.ppu_dot < SCX_LATCH {
+        } else if self.ppu_dot < MODE3_DOT + self.lcd_first as u16 && self.lcd_first {
+            0
+        } else if self.ppu_dot < MODE2_DOT || self.line > 143 {
+            0
+        } else if self.ppu_dot < MODE3_DOT {
             2
-        } else if self.px < 160 {
+        } else if self.mode3_end == 0 || self.ppu_dot < self.mode3_end {
             3
         } else {
             0
@@ -337,6 +370,7 @@ impl Gb {
                             self.present();
                         }
                         self.blank_frame = true;
+                        self.lcd_first = true;
                     }
                     if (65351..=65353).contains(&addr) {
                         // A palette write reaches the LCD a dot before it reaches the
@@ -470,15 +504,54 @@ impl Gb {
                     self.ppu_dot = 0;
                 }
                 self.ppu_dot += 1;
-                if self.ppu_dot == LY_DOT {
-                    self.io[LY] = (self.io[LY] + 1) % 154;
+                // The last line puts its own number in LY for four dots and then
+                // reads as line 0 for the remaining 450.
+                if self.ppu_dot == 2 && self.line == 152 {
+                    self.io[LY] = 153;
                 }
-                let ly = self.io[LY];
+                if self.ppu_dot == LY_DOT {
+                    self.line = (self.line + 1) % 154;
+                    self.lcd_first = false;
+                    if self.line != 153 {
+                        self.io[LY] = self.line;
+                    }
+                    self.mode3_end = 0;
+                }
+                if self.ppu_dot == 6 && self.line == 153 {
+                    self.io[LY] = 0;
+                }
+                let ly = self.line;
+                // WY is compared once a line, at the top of the OAM scan, and the
+                // answer holds until v-blank: lowering WY mid-frame does nothing
+                // until the line it names comes round again.
+                if self.ppu_dot == MODE2_DOT && self.io[LCDC] & 32 != 0 && ly == self.io[330] {
+                    self.wy_trig = true;
+                }
                 if self.ppu_dot == VBLANK_DOT && ly == 144 {
                     self.io[IF] |= 1;
                     self.present();
                     self.blank_frame = false;
                     self.window_line = 255;
+                    self.wy_trig = false;
+                }
+                if self.ppu_dot == MODE3_DOT && ly < 144 {
+                    self.n_objs = 0;
+                    let mut s = 0;
+                    while s < 160 && self.n_objs < 10 {
+                        if ly.wrapping_sub(self.io[s]).wrapping_add(16) < 8 {
+                            self.n_objs += 1;
+                        }
+                        s += 4;
+                    }
+                    // With nothing to fetch but the background, mode 3 is exactly
+                    // one tile's warm-up plus 160 pixels.  Objects and the window
+                    // both make it run long, and how long only comes out of the
+                    // fetcher, so leave that end open.
+                    self.mode3_end = if self.n_objs == 0 && !(self.wy_trig && self.io[LCDC] & 32 != 0) {
+                        MODE3_DOT + MODE3_LEN + (self.io[323] & 7) as u16
+                    } else {
+                        0
+                    };
                 }
                 if self.ppu_dot == SCX_LATCH {
                     let d = (self.io[323] & 7) as u16;
@@ -558,11 +631,16 @@ impl Gb {
                     self.frame_buffer[ly as usize * 160 + x as usize] =
                         PALETTE[((self.io[327 + palette_index] >> (2 * color)) as usize % 4 + palette_index * 4) & 7];
                     self.px += 1;
+                    if self.px == 160 && self.mode3_end == 0 {
+                        self.mode3_end = self.ppu_dot - 2;
+                    }
                     }
                 }
 
             } else {
                 self.io[LY] = 0;
+                self.line = 0;
+                self.wy_trig = false;
                 self.ppu_dot = LCD_START_DOT;
                 self.window_on = false;
                 self.window_line = 255;
