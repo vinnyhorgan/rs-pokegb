@@ -136,9 +136,18 @@ rs-pokegb is a DMG emulator with no boot ROM, and this is an AGB movie booted
 through Nintendo firmware, so two things have to be handed to it:
 
 * **the machine.** `SB_HANDOFF` dumps registers, IO, HRAM, OAM, VRAM, WRAM, the
-  16-bit DIV counter, the PPU's position inside the scanline, and the state of
-  the frame clock. The harness starts from that instead of from a blank machine
-  at `$100`. DIV is the one that matters most -- `Random_` reads it live.
+  16-bit DIV counter, the PPU's position inside the scanline, the cartridge's
+  two bank registers, save RAM, the APU's own state (not just its registers --
+  the wave position, the LFSR, the envelope and sweep counters, the frame
+  sequencer step), the framebuffer, and the state of the frame clock. The
+  harness starts from that instead of from a blank machine at `$100`. DIV is
+  the one that matters most -- `Random_` reads it live.
+
+  Everything on that list earns its place. Leaving the APU's internals out cost
+  309 frames of APU-register mismatch starting at frame 312; leaving the bank
+  registers out cost 26,028 frames of MBC mismatch. `GB_apu_run(gb, true)` has
+  to run before the dump, or the APU state written is however far behind
+  SameBoy's lazy evaluation happened to leave it.
 * **the frame clock**, the same one described above, computed from LCDC writes.
 
 ```

@@ -46,16 +46,17 @@ firmware from a SameBoy handoff -- the whole game, eight badges, Hall of Fame:
 
 ```
 game state   317491 frames, 0 mismatches, same final cycle as the movie header
-T vram       314721/314721 frames identical
-O oam        314721/314721 frames identical
-R video regs 314721/314721 frames identical
-W wram       314718/314721 frames identical
-F screen     314285/314721 frames identical   (436 frames, one pixel each)
+
+vram, oam, video regs, work RAM, APU regs, HRAM, IO, LY/STAT, IE, CPU,
+SRAM, MBC                        314721/314721 frames identical, all twelve
+screen                           314285/314721 frames identical
 ```
 
-The 436 are all the same thing: a video register written mid-scanline lands one
-pixel late where `SCX & 7` is 0 and the window is off. Closing it needs a real
-pixel FIFO. `verify/tas/README.md` has the movie, the replay, and the analysis.
+Twelve of the thirteen columns are exact over the whole movie. The thirteenth is
+the screen, and its 436 frames are all the same thing: a video register written
+mid-scanline lands one pixel late where `SCX & 7` is 0 and the window is off.
+Closing it needs a real pixel FIFO. `verify/tas/README.md` has the movie, the
+replay, and the analysis.
 
 `verify/README.md` explains the two comparisons, accounts for every difference,
 and shows how to reproduce them:

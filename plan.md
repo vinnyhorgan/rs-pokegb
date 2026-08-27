@@ -45,26 +45,30 @@ rs-pokegb and neither should be "fixed" by copying it:
 | stream | result |
 |---|---|
 | game state vs gambatte | frames 204–317694, 0 mismatches |
-| VRAM, OAM, video regs | see §5.1 |
-| work RAM | see §5.1 |
-| screen | 436 frames short — item A |
+| VRAM, OAM, video regs, work RAM | 314721/314721 frames each |
+| APU regs, HRAM, IO, LY/STAT, IE, CPU, SRAM, MBC | 314721/314721 frames each |
+| screen | 314285/314721 — 436 frames short, item A |
+
+Twelve of the thirteen columns are now exact over the whole movie. The
+thirteenth is the screen.
 
 **Open items:**
 
 | # | item | count | cause |
 |---|---|---|---|
 | A | TAS screen frames | 436 | mid-line register write 1 px late, `SCX & 7 == 0`, window off |
-| B | TAS work-RAM frames | 3 | unknown (frames 7862, 43676, 142096) |
-| E | TAS APU frames from 312 | 309 | handoff carries IO but no APU internals |
-| F | TAS screen frames 1–2 | 2 | handoff carries no framebuffer |
+| F | TAS screen frames 1–2 | 2 | *not* the missing framebuffer — the handoff carries it now and they still differ |
 | G | run starts at frame 204 | — | no boot ROM; CGB LCD-enable transient unreproducible |
 
 **Closed:**
 
 | # | item | how |
 |---|---|---|
+| B | TAS work-RAM frames 7862, 43676, 142096 | went away with the STAT/line-counter rewrite; 314721/314721 |
 | C | APU events off by 1–12 ticks | the 12-tick NR50 stamp went away with the EI delay; the two 1-tick sweep mutes are SameBoy's block quantisation, now named as such |
 | D | DMG work RAM frames 1–2 | starting from the `$100` handoff instead of a hand-seeded machine |
+| E | TAS APU frames from 312 | the handoff now carries the APU's own state, not just its registers (§3.1) |
+| — | TAS MBC frames | the RAM bank register is three bits wide and masked `& 3`; Blue writes 40, 88 and 136 through it, and every one selects bank 0 |
 
 ---
 
