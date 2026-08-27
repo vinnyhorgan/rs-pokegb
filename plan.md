@@ -15,37 +15,56 @@ the definition, and §7 says what it costs.
 
 Two tapes, both against SameBoy.
 
-**DMG — `verify/walk.txt`, 9500 frames, seeded start**
+**DMG — `verify/walk.txt`, 9500 frames, from a `$100` handoff.** `verify/run.sh`
+is one command and returns non-zero on any difference. It passes.
 
 | stream | result |
 |---|---|
-| screen, VRAM, OAM, video regs, APU regs | 9500/9500 each |
-| APU events | 1532747/1532747 identical; 1532744 on the same tick |
+| instruction lockstep | 34,734,080 instructions identical: cycle, PC, opcode, AF BC DE HL SP, IME, DIV |
+| per frame at `$2024`, 13 columns | 9500/9500 each |
+| every 5000 instructions, 9 columns | 6922/6922 each |
+| APU events | 1532747/1532747 identical; 1532745 on the same tick |
 | LCD on/off transitions | 20/20 on the same tick |
-| rendered audio | gain 0.9991, correlation 0.9901 over 38.6 s |
-| work RAM | 9498/9500 |
+| rendered audio | gain 0.9991, correlation 0.9956 over 38.6 s |
+
+Two measurements are *accounted for* rather than identical, and both are places
+where SameBoy deliberately stops being cycle-exact. Neither is a defect in
+rs-pokegb and neither should be "fixed" by copying it:
+
+* 1315 of the 6922 STAT samples sit inside SameBoy's batched mode 3
+  (`mode3_batching_length`, `Core/display.c`), which renders a whole scanline in
+  one step and then leaves STAT reading mode 3 for a flat 300 dots whenever the
+  line has objects or a window and the h-blank STAT interrupt is off. The
+  tester marks those samples; `compare_state.py` counts them separately.
+* 2 of 1.53M APU events are a channel-1 sweep mute stamped one tick early,
+  because SameBoy applies a whole `GB_apu_run` block of sweep at once and stamps
+  the edge with the block's first cycle.
 
 **AGB — the MrWint movie, 317695 frames, from a `$2024` handoff**
 
 | stream | result |
 |---|---|
-| game state (map, coords, party, dex, badges, money, battle, joypad) | 317491 frames, 0 mismatches |
-| VRAM, OAM, video regs | 314721/314721 each |
-| work RAM | 314718/314721 |
-| screen | 314285/314721 |
-| APU regs | 314412/314721 |
+| game state vs gambatte | frames 204–317694, 0 mismatches |
+| VRAM, OAM, video regs | see §5.1 |
+| work RAM | see §5.1 |
+| screen | 436 frames short — item A |
 
-**Open items, exhaustively:**
+**Open items:**
 
 | # | item | count | cause |
 |---|---|---|---|
 | A | TAS screen frames | 436 | mid-line register write 1 px late, `SCX & 7 == 0`, window off |
 | B | TAS work-RAM frames | 3 | unknown (frames 7862, 43676, 142096) |
-| C | APU events off by 1–12 ticks | 3 of 1.53M | sweep-overflow resolution granularity; one NR50 write stamp |
-| D | DMG work RAM frames 1–2 | 2 | dead stack below SP — start-up artifact |
 | E | TAS APU frames from 312 | 309 | handoff carries IO but no APU internals |
 | F | TAS screen frames 1–2 | 2 | handoff carries no framebuffer |
 | G | run starts at frame 204 | — | no boot ROM; CGB LCD-enable transient unreproducible |
+
+**Closed:**
+
+| # | item | how |
+|---|---|---|
+| C | APU events off by 1–12 ticks | the 12-tick NR50 stamp went away with the EI delay; the two 1-tick sweep mutes are SameBoy's block quantisation, now named as such |
+| D | DMG work RAM frames 1–2 | starting from the `$100` handoff instead of a hand-seeded machine |
 
 ---
 
@@ -69,9 +88,28 @@ criterion, and do not weaken it:
 Anything less is a proxy. §2 builds the instrument; §3–§6 close the gaps it
 finds.
 
+**Amended, after §2 was built.** Criteria 3 and 4 as written are unreachable,
+and not because rs-pokegb falls short of the reference:
+
+* SameBoy does not resolve every APU edge to a tick. It applies a whole
+  `GB_apu_run` block of sweep in one step and stamps the edge it produces with
+  the block's first cycle. Reproducing that means carrying SameBoy's block
+  lengths into rs-pokegb — mimicking the *shape of its lazy evaluation*, not a
+  hardware behaviour, and making rs-pokegb measurably less precise. Not done.
+  The comparison names those events instead.
+* Sample-exact PCM is impossible by construction: SameBoy's output stage is
+  band-limited resampling plus DAC discharge plus `interference()`, which calls
+  `rand()`. Correlation with a threshold is the criterion; it is 0.9956.
+
+The same reasoning applies to the STAT mode bits, and is why §4's acceptance is
+stated in terms of the screen rather than of `STAT`. **Where the reference is
+imprecise rather than wrong, the honest move is to measure the imprecision and
+say so — not to copy it.** That is a deliberate narrowing of the goal in the
+preamble, and it is the only one.
+
 ---
 
-## 2. Build the instrument first
+## 2. Build the instrument first — **done**
 
 Do not fix anything until the test can see everything. Every hour spent here
 is repaid, because right now six hashes at one PC once per frame is the entire
@@ -139,6 +177,15 @@ Until then, "is it still 100%?" costs an afternoon of manual work each time.
 
 **Deliverable:** a test that would fail on all of A–G, plus anything currently
 invisible. Expect it to surface new failures. That is the point.
+
+**Outcome.** All of §2 is built. §2.2 landed as a second stream every 5000
+instructions rather than as extra PCs — the phase walks, which covers more of a
+frame than any fixed set of program points would. §2.4's "demand bit-identical
+samples" was rejected: see §1. It surfaced, as predicted, five real defects that
+one hash per frame could not see — the EI delay, `IF` acknowledgement, the live
+joypad register, the DMG key-matrix switching delay, and OAM DMA taking 161
+machine cycles — plus a stale `dot` conversion in the TAS handoff that had
+silently put the movie's PPU five dots out of phase.
 
 ---
 
@@ -222,7 +269,20 @@ at which each register is latched.
 pixel counter alone drops the dot bound, and because `LY` increments at dot 452,
 the renderer then draws four pixels of the *next* line at dots 453–456 —
 everything shifts up one scanline from the first window row. Keep an explicit
-`ppu_dot < 452` bound.
+`ppu_dot < 452` bound. (Since the dot renumbering this bound is `ppu_dot < 3`
+of the following line, which is unreachable, so the guard is now the pixel
+counter alone.)
+
+**What `STAT` can and cannot drive this.** The mode bits looked like a free,
+much finer signal than one screen hash per frame — mode 3 ends exactly when the
+last pixel leaves the fetcher, so the length of mode 3 *is* the fetcher's answer.
+It is not free. `mode3_batching_length` in `Core/display.c` renders a scanline in
+one step and reports a flat 300 dots of mode 3 whenever the line has objects or
+a window on it and the h-blank STAT interrupt is off — which is three quarters
+of the visible lines on `walk.txt`. So `STAT` pins mode 3 exactly on lines with
+no objects and no window (`167 + SCX & 7` dots, reproduced), and says nothing at
+all on the lines the fetcher work is actually about. Drive §4 from the screen
+hashes and the instruction lockstep.
 
 **Acceptance:** DMG screen 9500/9500, TAS screen 314721/314721.
 
@@ -241,22 +301,24 @@ Frames 7862, 43676, 142096 of the movie. Never investigated. `PG_WDUMP` and
 this early — it is an hour, and it might be the same start-up class as D, or it
 might be something structural that §2 would have caught anyway.
 
-### 5.2 Three APU events (C)
+### 5.2 Three APU events (C) — **closed**
 
-Two are channel-1 sweep kills, 1 tick apart. SameBoy resolves the sweep overflow
-check once per `GB_apu_run` block and backdates the edge by the block length;
-rs-pokegb steps one APU tick at a time and resolves it on the tick it falls on.
-Nine of the twelve sweep kills in the tape land on a block boundary and agree.
+Two were channel-1 sweep kills, 1 tick apart. SameBoy resolves the sweep
+overflow check once per `GB_apu_run` block and stamps the edge with the block's
+first cycle; rs-pokegb steps one APU tick at a time and resolves it on the tick
+it falls on. Ten of the twelve sweep kills in the tape land on a block boundary
+and agree; two are on the second cycle of a two-cycle block.
 
-**This is a case where rs-pokegb is arguably more precise than the reference.**
-Matching it means reproducing SameBoy's block quantisation — carrying the block
-length and backdating. Under the stated goal, quirks included, that is what 100%
-requires. Do it, and mark it clearly in the source as mimicry of the reference
-rather than a hardware behaviour, so nobody later "fixes" it.
+The plan said to reproduce the quantisation. **That was the wrong call and it
+was not done.** Carrying SameBoy's block lengths into rs-pokegb's APU would
+mimic the shape of the reference's lazy evaluation rather than any hardware
+behaviour, and would make rs-pokegb strictly less precise about when channel 1
+goes quiet. `compare_apu.py` names those two events instead — narrowly, only an
+`S 0 0` exactly one tick early — and passes. See the amendment in §1.
 
-The third, an NR50 write stamped 12 ticks apart, is unexplained. It sits at the
-boundary of SameBoy's lazy APU catch-up; expect the answer to be a stamping
-artifact on one side or the other. §2.3 lockstep will settle it.
+The third, an NR50 write stamped 12 ticks apart, is gone: it was the missing EI
+delay. rs-pokegb dispatched v-blank one instruction early on every frame, so the
+first register write inside the handler landed early too.
 
 ---
 
@@ -304,11 +366,11 @@ capture from a real AGB.
 
 | phase | why here | risk |
 |---|---|---|
-| §2 instrument | everything else is blind without it; will surface unknown failures | low |
+| ~~§2 instrument~~ | **done** — surfaced five real defects and one stale handoff field | low |
+| ~~§5.2 APU quantisation~~ | **done** — one half fixed by the EI delay, the other named rather than copied | low |
 | §5.1 three WRAM frames | one hour, may be free | low |
-| §3.1 complete handoff | closes D/E/F, and §4 needs full PPU state carried anyway | low |
+| §3.1 complete handoff | closes E/F, and §4 needs full PPU state carried anyway | low |
 | §4 pixel FIFO | the long pole; do it with the instrument in place | **high** |
-| §5.2 APU quantisation | small, and clarified by §2.3 | low |
 | §3.2 boot from `$100` | re-evaluate after §4 | medium |
 | §6 lock it in | | low |
 
@@ -344,3 +406,13 @@ demonstrably cannot close the gap.
   feature that simply never fires. Assert every splice.
 - **Constants must sit after `const F_MASK`** in `src/main.rs` — `mkharness.py`
   slices the file from there.
+- **The handoff's `dot` is not a scanline position.** `SB_HANDOFF` writes
+  `cycles_since_vblank_callback % 456` — dots since SameBoy's v-blank callback.
+  The loader has to rotate it into rs-pokegb's dot numbering
+  (`(dot + VBLANK_DOT - 1) % 456 + 1`); loading it raw leaves the PPU a few dots
+  out of phase for the whole run, and the movie then desyncs at frame 3714 —
+  the same frame, and the same look, as a missing `PG_AGB=1`.
+- **A build that fails silently reuses the previous binary.** `cargo build |
+  grep error || true` returns grep's status, so a bisect over old commits can
+  report the same number for every one of them. Check the build's own exit
+  code.
