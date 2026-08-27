@@ -43,6 +43,9 @@ struct Gb {
     sp: u16,
     ime: bool,
     halt: bool,
+    // A CGB/AGB finishes the halted machine cycle before it dispatches an
+    // interrupt; a DMG does not.  The MrWint movie was recorded on an AGB.
+    agb: bool,
     blank_frame: bool,
     since_present: u32,
     ppu_dot: u16,
@@ -74,6 +77,7 @@ impl Gb {
             sp: 65534,
             ime: false,
             halt: false,
+            agb: false,
             blank_frame: false,
             since_present: 0,
             ppu_dot: 0,
@@ -471,9 +475,7 @@ impl Gb {
 
     fn step(&mut self) {
         if self.ime && self.io[IF] & self.io[IE] & 1 != 0 {
-            if self.halt {
-                // A CGB/AGB completes the halted machine cycle before it
-                // dispatches; the interrupt is sampled before that cycle runs.
+            if self.halt && self.agb {
                 self.tick();
             }
             self.io[IF] = 0;

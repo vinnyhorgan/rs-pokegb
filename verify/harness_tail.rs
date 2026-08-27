@@ -338,6 +338,8 @@ fn main() {
     // the boot ROM, and DIV -- which Pokemon's RNG reads live -- has been free
     // running the whole time.
     if let Ok(p) = std::env::var("PG_HANDOFF") {
+        // A handoff snapshot only ever comes from SameBoy in AGB mode.
+        gb.agb = true;
         let text = std::fs::read_to_string(p).unwrap();
         let mut num = |k: &str| -> u64 {
             let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();
