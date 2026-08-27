@@ -13,7 +13,7 @@ index 66263a9..f5122aa 100644
      if (likely((gb->key_bounce_timing[key] & 0x3FF) > 0x300)) return ret;
      uint16_t semi_random = ((((key << 5) + gb->div_counter) * 17) ^ ((gb->apu.apu_cycles + gb->display_cycles) * 13));
 diff --git a/Tester/main.c b/Tester/main.c
-index 3e6fd34..7eb3726 100755
+index 3e6fd34..cc6ff1a 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -277,6 +277,11 @@ static void sb_wide(GB_gameboy_t *gb, const char *kind, long index, uint16_t pc,
@@ -39,7 +39,7 @@ index 3e6fd34..7eb3726 100755
      FILE *f = fopen(hp, "w");
      fprintf(f, "tick %llu\n", (unsigned long long)GB_sb_apu_tick);
      fprintf(f, "frame_start %llu\n", (unsigned long long)frame_start);
-@@ -559,6 +568,78 @@ static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp, uint16_t pc)
+@@ -559,6 +568,81 @@ static void sb_handoff_dump(GB_gameboy_t *gb, const char *hp, uint16_t pc)
      for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->vram[i]);
      fprintf(f, "\nwram ");
      for (unsigned i = 0; i < 0x2000; i++) fprintf(f, "%02x", gb->ram[i]);
@@ -114,11 +114,14 @@ index 3e6fd34..7eb3726 100755
 +    /* The panel, as the four DMG shades: the frame on it was drawn before the
 +       snapshot and rs-pokegb has no way to redraw it. */
 +    fprintf(f, "\nscreen ");
-+    for (unsigned i = 0; i < 160 * 144; i++) fprintf(f, "%d", sb_shade(gb, gb->screen[i]));
++    /* The frame the tester hashes is the blitted one, not gb->screen: with
++       the LCD off SameBoy blits white and leaves gb->screen alone.  Hand
++       rs-pokegb the one it will be compared against. */
++    for (unsigned i = 0; i < 160 * 144; i++) fprintf(f, "%d", sb_shade(gb, bitmap[i]));
      fprintf(f, "\n");
      fclose(f);
  }
-@@ -1023,6 +1104,12 @@ int main(int argc, char **argv)
+@@ -1023,6 +1107,12 @@ int main(int argc, char **argv)
          { const char *w = getenv("SB_TEXT"); if (w) { textlog = strcmp(w, "-") ? fopen(w, "w") : stdout;
                const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
          { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }

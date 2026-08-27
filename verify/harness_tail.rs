@@ -654,7 +654,12 @@ fn main() {
             for (i, c) in l[7..].bytes().enumerate() {
                 gb.frame_buffer[i] = PALETTE[(c - b'0') as usize & 3];
             }
-            gb.screen = gb.frame_buffer;
+            // The snapshot lands partway down a frame, so that frame was drawn
+            // by a machine rs-pokegb never ran.  SameBoy blits it white rather
+            // than show half a picture, and so does rs-pokegb: the panel stays
+            // white until the first frame drawn from the top.
+            gb.blank_frame = true;
+            gb.screen = [0xffffffff; 23040];
         }
         // the movie's held set for the frame the snapshot was taken in
         unsafe { tas_apply(&mut gb, HWFRAME) };
