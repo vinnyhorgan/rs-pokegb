@@ -154,21 +154,51 @@ through Nintendo firmware, so two things have to be handed to it:
 sh replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
 ```
 
-Snapshotting at `$100` does not work, and the reason is worth recording:
-rs-pokegb cannot reproduce the CGB LCD-enable transient that the game's very
-first `DisableLCD` measures, which throws the first `Random_` call's carry and
-puts `hRandomAdd` permanently off by one. Snapshot at `$2024` -- the top of
-Pokémon's own v-blank handler, one frame later -- and that is behind us.
+The snapshot is taken at `$100`, where the boot ROM hands over. It used to be
+taken at `$2024` -- the top of Pokémon's own v-blank handler, a hundred-odd
+frames later -- because rs-pokegb cannot reproduce the CGB LCD-enable transient
+that the game's very first `DisableLCD` measures, which throws the first
+`Random_` call's carry and puts `hRandomAdd` permanently off by one. Once the
+snapshot carried the APU's internals, the cartridge banks and the panel as well
+as the registers, `$100` started working: the run picks up gambatte at frame
+198 instead of 204, and every column of the deep comparison is exactly what it
+was from `$2024`. The transient is still not reproduced -- frames 186 to 197
+are wrong and then it heals -- but it is no longer a reason to start late.
 
 From there rs-pokegb replays **the whole movie**:
 
 ```
-317491 frames compared | 0 mismatches | first=204 last=317694
+317509 frames compared | 0 mismatches | first=198 last=317694
 317694 t=11133349926 map=118 y=2 x=4 party=1 dex=5 badges=8 money=85502
 ```
 
 Same final cycle count as Gambatte, which is the header's `CycleCount`; 8 badges,
 Hall of Fame. About 7 minutes.
+
+## The deep comparison
+
+Matching Gambatte's game state says the movie plays; it says nothing about what
+the machine looked like while it did. `run/deep.sh` runs SameBoy and rs-pokegb
+side by side over the whole movie with the full thirteen-column frame hash of
+`verify/compare_state.py`:
+
+```
+-- per frame, at 0x2024: 314721 samples in common
+   F screen       314407/314721 identical
+   T vram         O oam        R video regs   W wram      P apu regs
+   H hram         I io regs    L ly/stat      E ie        C cpu
+   S sram         M mbc                      all 314721/314721 identical
+```
+
+Twelve of the thirteen are exact over the whole run. The screen is not, and
+`plan.md` §4 has the four faults that took it from 436 frames to 314 and the
+two classes that are left.
+
+**Reading a differing frame.** `SB_SDUMP`/`SB_SDUMP_TO` and
+`PG_SDUMP`/`PG_SDUMP_TO` write one byte per pixel per frame, indexed by the same
+frame number the hashes use, so a differing frame can be printed as digits side
+by side. `SB_RENDER=1` has to be set with it -- without it SameBoy never blits,
+its bitmap stays dark, and every frame reads as nine thousand pixels wrong.
 
 ### The one thing that was wrong
 

@@ -28,7 +28,7 @@ python3 "$here/cmp.py" "$W/gb.txt" "$W/sb.txt" || fail=1
 echo "== rs-pokegb"
 # It has no boot ROM and cannot run the AGB firmware, so it starts from the
 # machine SameBoy hands it at the game's first v-blank.
-( cd "$here" && SB_TAS=wr.txt SB_HANDOFF="$W/handoff.txt" SB_HANDOFF_AT=0x2024 \
+( cd "$here" && SB_TAS=wr.txt SB_HANDOFF="$W/handoff.txt" SB_HANDOFF_AT=0x100 \
     "$SB" --agb --boot "$BOOT" --length 12 "$ROM" >/dev/null 2>&1 ) || exit 1
 ln -sf "$ROM" "$W/pg/rom.gb"
 ( cd "$W/pg" && PG_AGB=1 PG_HANDOFF=../handoff.txt PG_TAS="$here/wr.txt" \
