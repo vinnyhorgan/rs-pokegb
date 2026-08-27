@@ -813,7 +813,12 @@ impl ApplicationHandler for App {
                 if self.fast {
                     frames = 5;
                 } else if let Some(out) = &self.gb.apu.out {
-                    frames = out.slots() / (self.gb.apu.sample_rate as usize * 2 / 60);
+                    // A frame is 70224 T-cycles, which is 59.727 Hz, not 60: at
+                    // 48 kHz it produces 1607 samples, not 1600.  Dividing by the
+                    // 60 Hz figure paced the emulator 0.46% fast, so the ring
+                    // crept full and pushes started being dropped.
+                    frames = out.slots() * CLOCK as usize
+                        / (70224 * 2 * self.gb.apu.sample_rate as usize);
                 }
                 for _ in 0..frames {
                     self.gb.run_until_present();
@@ -1882,12 +1887,18 @@ impl Gb {
         self.apu.sample_cycles += self.apu.sample_rate;
         if self.apu.sample_cycles >= CLOCK {
             self.apu.sample_cycles -= CLOCK;
+            // The consumer pops left then right, so dropping one half of a pair
+            // swaps the channels for the rest of the run.  Room for both or
+            // neither; full means fast mode, where dropping is what we want.
+            let room = self.apu.out.as_ref().is_none_or(|out| out.slots() >= 2);
             for side in 0..2 {
                 let level = self.apu.sum[side] / self.apu.sum_count as f32 / (15.0 * 8.0 * 8.0);
                 let filtered = level - self.apu.highpass[side];
                 self.apu.highpass[side] = level - (level - self.apu.highpass[side]) * self.apu.highpass_rate;
                 if let Some(out) = &mut self.apu.out {
-                    let _ = out.push(filtered); // full means fast mode: drop it
+                    if room {
+                        let _ = out.push(filtered);
+                    }
                 }
             }
             self.apu.sum = [0.0; 2];
