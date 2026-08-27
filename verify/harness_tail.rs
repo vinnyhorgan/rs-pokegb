@@ -561,7 +561,9 @@ fn main() {
         gb.io[0..160].copy_from_slice(&bytes("oam"));
         gb.video_ram.copy_from_slice(&bytes("vram"));
         gb.work_ram[0..0x2000].copy_from_slice(&bytes("wram"));
-        gb.ppu_dot = num("dot") as u16;
+        // SameBoy stamps the snapshot with cycles since its v-blank callback, so
+        // the dot it names is measured from the point rs-pokegb calls present().
+        gb.ppu_dot = (num("dot") as u16 + VBLANK_DOT - 1) % 456 + 1;
         // the movie's held set for the frame the snapshot was taken in
         unsafe { tas_apply(&mut gb, HWFRAME) };
         // FF03/FF04 hold rs-pokegb's 16-bit DIV, which the io blob just clobbered
