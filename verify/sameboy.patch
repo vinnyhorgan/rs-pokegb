@@ -251,7 +251,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..0be39f4 100755
+index 3519687..312b6dd 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -262,11 +262,16 @@ index 3519687..0be39f4 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,6 +124,113 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,285 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
 +static long vblcount = 0;
++static long hwframe = 0;
++extern uint64_t GB_sb_apu_tick;
++static void trace_step(GB_gameboy_t *gb, long gameframe);
++static void tas_clock_step(GB_gameboy_t *gb);
++static void text_step(GB_gameboy_t *gb, long gameframe);
 +static FILE *script = NULL; static long script_frame = -1; static char script_keys[64];
 +
 +extern FILE *GB_sb_apu_log;
@@ -289,6 +294,15 @@ index 3519687..0be39f4 100755
 +    static int on = -1, done = 0;
 +    if (on < 0) on = getenv("SB_APURESET") != NULL;
 +    if (on && !done && a == 0x100) { done = 1; GB_write_memory(gb, 0xFF26, 0); }
++    {
++        static int told = 0;
++        if (!told && a == 0x100 && getenv("SB_BOOT")) {
++            told = 1;
++            fprintf(stderr, "boot handoff: hwframe=%ld apu_tick=%llu div=%04x A=%02x B=%02x\n",
++                    hwframe, (unsigned long long)GB_sb_apu_tick, gb->div_counter,
++                    gb->registers[GB_REGISTER_AF] >> 8, gb->registers[GB_REGISTER_BC] >> 8);
++        }
++    }
 +}
 +
 +/* Both emulators sample the machine at the top of Pokemon's v-blank handler,
@@ -296,8 +310,11 @@ index 3519687..0be39f4 100755
 +static void exec_cb(GB_gameboy_t *gb, uint16_t a, uint8_t op)
 +{
 +    sb_apu_reset(gb, a);
++    tas_clock_step(gb);
 +    if (a != 0x2024) return;
 +    vblcount++;
++    trace_step(gb, vblcount);
++    text_step(gb, vblcount);
 +
 +    if (getenv("SB_HASH")) {
 +        uint64_t h = FNV0;
@@ -373,10 +390,211 @@ index 3519687..0be39f4 100755
 +    }
 +}
 +
++
++/* ------------------------------------------------------------------ *
++ * BizHawk .bk2 playback.  The movie indexes frames from power-on, so
++ * the script is driven off the hardware v-blank callback (which fires
++ * with the LCD off too, exactly like a Gambatte video frame) rather
++ * than off the game's own v-blank handler.
++ * ------------------------------------------------------------------ */
++static FILE *tas = NULL; static long tas_frame = 1L << 40; static char tas_keys[64];
++static long tas_offset = 0;
++static FILE *trace = NULL; static long trace_every = 1;
++
++#define FRAME_TICKS 35112
++static bool tas_clock = false;
++static uint64_t tas_origin = 0;
++static bool tas_origin_set = false;
++
++
++static void tas_init(void)
++{
++    const char *e = getenv("SB_TAS");
++    if (!e) return;
++    tas = fopen(e, "r");
++    if (!tas) { perror(e); exit(1); }
++    tas_clock = getenv("SB_TAS_CLOCK") != NULL;
++    const char *o = getenv("SB_TAS_OFFSET");
++    if (o) tas_offset = atol(o);
++    if (fscanf(tas, "%ld %63s", &tas_frame, tas_keys) != 2) tas_frame = 1L << 40;
++    else tas_frame += tas_offset;
++}
++
++static FILE *pacelog = NULL;
++
++/* SameBoy re-aligns its frame clock to the LCD, so the frame it emits right
++   after every LCD turn-on is short (32832 ticks instead of 35112).  Pokemon
++   blanks the LCD at every map load, so counting v-blank callbacks drifts
++   against a movie recorded on a fixed frame clock.  SB_TAS_CLOCK paces the
++   movie off the 2 MHz APU tick instead: frame N at origin + N * 35112. */
++static void tas_apply(GB_gameboy_t *gb)
++{
++    static const char *names = "DULRSTBA";
++    static const GB_key_t map[8] = {GB_KEY_DOWN, GB_KEY_UP, GB_KEY_LEFT, GB_KEY_RIGHT,
++                                    GB_KEY_START, GB_KEY_SELECT, GB_KEY_B, GB_KEY_A};
++    for (int i = 0; i < 8; i++)
++        GB_set_key_state(gb, map[i], strchr(tas_keys, names[i]) != NULL);
++    if (fscanf(tas, "%ld %63s", &tas_frame, tas_keys) != 2) tas_frame = 1L << 40;
++    else tas_frame += tas_offset;
++}
++
++static void tas_clock_step(GB_gameboy_t *gb)
++{
++    if (!tas || !tas_clock || !tas_origin_set) return;
++    while (GB_sb_apu_tick >= tas_origin + (uint64_t)tas_frame * FRAME_TICKS) {
++        hwframe = tas_frame;
++        tas_apply(gb);
++    }
++}
++
++static void tas_step(GB_gameboy_t *gb)
++{
++    if (pacelog) {
++        static uint64_t last = 0;
++        fprintf(pacelog, "%ld %llu %llu lcdc=%02x\n", hwframe,
++                (unsigned long long)GB_sb_apu_tick,
++                (unsigned long long)(GB_sb_apu_tick - last),
++                gb->io_registers[GB_IO_LCDC]);
++        last = GB_sb_apu_tick;
++    }
++    if (!tas) { hwframe++; return; }
++    if (tas_clock) {
++        if (!tas_origin_set) { tas_origin_set = true; tas_origin = GB_sb_apu_tick; }
++        return;
++    }
++    while (hwframe >= tas_frame) tas_apply(gb);
++    hwframe++;
++}
++
++/* Pokemon Blue WRAM, from pokered's pokeblue.sym. */
++#define W_IN_BATTLE   0xD057
++#define W_PARTY_COUNT 0xD163
++#define W_DEX_OWNED   0xD2F7   /* 19-byte flag array, 151 species */
++#define W_MONEY       0xD347   /* 3 bytes, big-endian BCD */
++#define W_BADGES      0xD356
++#define W_CUR_MAP     0xD35E
++#define W_Y           0xD361
++#define W_X           0xD362
++
++
++/* Gen 1 stores text in the BG map as raw character codes, so the visible
++   tilemap decodes straight back to what is on screen. */
++static char pkchar(uint8_t t)
++{
++    if (t == 0x7F) return ' ';
++    if (t >= 0x80 && t <= 0x99) return 'A' + (t - 0x80);
++    if (t >= 0xA0 && t <= 0xB9) return 'a' + (t - 0xA0);
++    if (t >= 0xF6) return '0' + (t - 0xF6);
++    switch (t) {
++        case 0x9A: return '('; case 0x9B: return ')'; case 0x9C: return ':';
++        case 0x9D: return ';'; case 0x9E: return '['; case 0x9F: return ']';
++        case 0xBA: return 'e'; case 0xBB: return '\''; case 0xE1: return 'P';
++        case 0xE2: return 'M'; case 0xE3: return '-'; case 0xE6: return '?';
++        case 0xE7: return '!'; case 0xE8: return '.'; case 0xF3: return '/';
++        case 0xF4: return ','; case 0xF1: return '*'; case 0xF0: return '$';
++        default: return t ? '#' : ' ';
++    }
++}
++
++static FILE *textlog = NULL; static long text_every = 60;
++
++static void text_step(GB_gameboy_t *gb, long gameframe)
++{
++    if (!textlog || (gameframe % text_every)) return;
++    /* wTileMap is the game's own 20x18 screen buffer -- it holds menus and
++       text boxes, which live on the window layer and so are invisible to a
++       reader that only walks the BG map. */
++    fprintf(textlog, "=== %ld map=%d\n", gameframe, GB_safe_read_memory(gb, W_CUR_MAP));
++    for (unsigned r = 0; r < 18; r++) {
++        char line[21];
++        for (unsigned c = 0; c < 20; c++)
++            line[c] = pkchar(GB_safe_read_memory(gb, 0xC3A0 + r * 20 + c));
++        line[20] = 0;
++        fprintf(textlog, "|%s|\n", line);
++    }
++}
++
++static void trace_step(GB_gameboy_t *gb, long gameframe)
++{
++    if (!trace || (gameframe % trace_every)) return;
++    unsigned dex = 0;
++    for (unsigned i = 0; i < 19; i++) {
++        uint8_t b = GB_safe_read_memory(gb, W_DEX_OWNED + i);
++        for (unsigned k = 0; k < 8; k++) if (b & (1 << k)) dex++;
++    }
++    uint8_t badges = GB_safe_read_memory(gb, W_BADGES);
++    unsigned nbadge = 0;
++    for (unsigned k = 0; k < 8; k++) if (badges & (1 << k)) nbadge++;
++    unsigned money = 0;
++    for (unsigned i = 0; i < 3; i++) {
++        uint8_t b = GB_safe_read_memory(gb, W_MONEY + i);
++        money = money * 100 + (b >> 4) * 10 + (b & 15);
++    }
++    fprintf(trace, "%ld hw=%ld map=%d y=%d x=%d party=%d dex=%u badges=%u money=%u battle=%d press=%02x held=%02x\n",
++            gameframe, hwframe,
++            GB_safe_read_memory(gb, W_CUR_MAP),
++            GB_safe_read_memory(gb, W_Y),
++            GB_safe_read_memory(gb, W_X),
++            GB_safe_read_memory(gb, W_PARTY_COUNT),
++            dex, nbadge, money,
++            GB_safe_read_memory(gb, W_IN_BATTLE),
++            GB_safe_read_memory(gb, 0xFFB3),   /* hJoyPressed */
++            GB_safe_read_memory(gb, 0xFFB4));  /* hJoyHeld */
++}
++
  static void vblank(GB_gameboy_t *gb, GB_vblank_type_t type)
  {
++    tas_step(gb);
      /* Detect common crashes and stop the test early */
-@@ -426,8 +534,12 @@ int main(int argc, char **argv)
+     if (frames < test_length - 1) {
+         if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
+@@ -291,7 +569,7 @@ int main(int argc, char **argv)
+     fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
+ 
+     if (argc == 1) {
+-        fprintf(stderr, "Usage: %s [--dmg] [--sgb] [--cgb] [--start] [--length seconds] [--sav] [--boot path to boot ROM]"
++        fprintf(stderr, "Usage: %s [--dmg] [--sgb] [--cgb] [--agb] [--start] [--length seconds] [--sav] [--boot path to boot ROM]"
+ #ifndef _WIN32
+                         " [--jobs number of tests to run simultaneously]"
+ #endif
+@@ -306,6 +584,7 @@ int main(int argc, char **argv)
+ 
+     bool dmg = false;
+     bool sgb = false;
++    bool agb = false;
+     bool sav = false;
+     const char *boot_rom_path = NULL;
+     
+@@ -326,6 +605,14 @@ int main(int argc, char **argv)
+             continue;
+         }
+         
++        if (strcmp(argv[i], "--agb") == 0) {
++            argv[i] = 0;
++            dmg = false;
++            sgb = false;
++            agb = true;
++            continue;
++        }
++        
+         if (strcmp(argv[i], "--cgb") == 0) {
+             fprintf(stderr, "Using CGB mode\n");
+             dmg = false;
+@@ -417,6 +704,13 @@ int main(int argc, char **argv)
+                 exit(1);
+             }
+         }
++        else if (agb) {
++            GB_init(&gb, GB_MODEL_AGB);
++            if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("agb_boot.bin"))) {
++                fprintf(stderr, "Failed to load boot ROM from '%s'\n", boot_rom_path ?: executable_relative_path("agb_boot.bin"));
++                exit(1);
++            }
++        }
+         else {
+             GB_init(&gb, GB_MODEL_CGB_E);
+             if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
+@@ -426,8 +720,18 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -386,10 +604,16 @@ index 3519687..0be39f4 100755
 +        { const char *w = getenv("SB_WAV"); if (w) { sb_wav = fopen(w, "wb"); GB_set_sample_rate(&gb, 48000); GB_apu_set_sample_callback(&gb, sb_sample_cb); } }
 +        { const char *w = getenv("SB_APU"); if (w) { GB_sb_apu_log = fopen(w, "w"); } }
 +        { const char *w = getenv("SB_LCD"); if (w) { GB_sb_lcd_log = fopen(w, "w"); } }
++        { const char *w = getenv("SB_TRACE"); if (w) { trace = strcmp(w, "-") ? fopen(w, "w") : stdout;
++              const char *n = getenv("SB_TRACE_EVERY"); if (n) trace_every = atol(n); } }
++        { const char *w = getenv("SB_TEXT"); if (w) { textlog = strcmp(w, "-") ? fopen(w, "w") : stdout;
++              const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
++        { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }
++        tas_init();
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +550,7 @@ int main(int argc, char **argv)
+@@ -438,6 +742,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -397,7 +621,7 @@ index 3519687..0be39f4 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,7 +611,8 @@ int main(int argc, char **argv)
+@@ -498,7 +803,8 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -407,7 +631,7 @@ index 3519687..0be39f4 100755
          frames = 0;
          unsigned cycles = 0;
          while (running) {
-@@ -532,6 +646,9 @@ int main(int argc, char **argv)
+@@ -532,6 +838,9 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
