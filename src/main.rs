@@ -319,8 +319,12 @@ impl Gb {
             }
 
             2 | 3 => {
+                // Blue's 32K of save RAM is four banks, so only two of the bank
+                // register's lines are wired to it.  The game writes values like
+                // 40 and 136 through this range on its way past, and every one of
+                // them selects bank 0, exactly as it does on the cartridge.
                 if write && addr >> 13 == 2 {
-                    self.extrambank = (val as usize) << 13;
+                    self.extrambank = (val as usize & 3) << 13;
                 }
                 self.rom[self.rom1 + (a & 16383)]
             }
