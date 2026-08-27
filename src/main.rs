@@ -416,9 +416,10 @@ impl Gb {
                         self.blank_frame = true;
                         self.lcd_first = true;
                     }
-                    if (65351..=65353).contains(&addr) {
-                        // A palette write reaches the LCD a dot before it reaches the
-                        // register, so one pixel is drawn with the two values OR'd.
+                    if (65351..=65353).contains(&addr) && !self.agb {
+                        // On a DMG a palette write reaches the LCD a dot before it
+                        // reaches the register, so one pixel is drawn with the two
+                        // values OR'd.  A CGB writes it once, and a dot earlier.
                         self.io[a & 511] |= val;
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
