@@ -29,13 +29,15 @@ WORK=$HERE/work
 # last frame the harness is asked for.
 SECONDS_ARG=$(( (FRAMES + 400) / 60 ))
 FAIL=0
-step() { "$@" || FAIL=1; }
+SUMMARY=$WORK/summary.txt
+step() { "$@" 2>&1 | tee -a "$SUMMARY"; [ "${PIPESTATUS[0]}" -eq 0 ] || FAIL=1; }
 
 echo "== building the harness out of src/main.rs"
 python3 "$HERE/mkharness.py" >/dev/null || exit 1
 ( cd "$HERE/harness" && cargo build --release >/dev/null 2>&1 ) || exit 1
 
 mkdir -p "$WORK/sb" "$WORK/rs"
+: > "$SUMMARY"
 ln -sf "$ROOT/rom.gb" "$WORK/sb/rom.gb"
 ln -sf "$ROOT/rom.gb" "$WORK/rs/rom.gb"
 
@@ -79,6 +81,20 @@ if python3 -c "import numpy" 2>/dev/null; then
 else
     echo
     echo "(numpy not installed: skipping the rendered-audio comparison)"
+fi
+
+# Every number above is deterministic, so the whole summary is checked in.  A
+# comparison that quietly stops covering something still prints "identical";
+# this catches the count going down.
+if [ "$FRAMES" -eq 9500 ]; then
+    echo
+    echo "== against verify/expected.txt"
+    if diff -u "$HERE/expected.txt" "$SUMMARY"; then
+        echo "summary matches"
+    else
+        echo "summary differs from verify/expected.txt (above)"
+        FAIL=1
+    fi
 fi
 
 echo

@@ -1,0 +1,45 @@
+555 blocks from SameBoy, 531 from rs-pokegb, 34799616 instructions in common
+identical over 530 full blocks (34734080 instructions), then one side ran out 34422 into block 530
+-- per frame, at 0x2024: 9500 samples in common
+   F screen         9500/9500 identical
+   T vram           9500/9500 identical
+   O oam            9500/9500 identical
+   R video regs     9500/9500 identical
+   W wram           9500/9500 identical
+   P apu regs       9500/9500 identical
+   H hram           9500/9500 identical
+   I io regs        9500/9500 identical
+   L ly/stat        9500/9500 identical
+   E ie             9500/9500 identical
+   C cpu            9500/9500 identical
+   S sram           9500/9500 identical
+   M mbc            9500/9500 identical
+-- periodic instruction samples: 6922 samples in common
+   H hram           6922/6922 identical
+   I io regs        6922/6922 identical
+   L ly/stat        6922/6922 identical   (1195 more inside SameBoy's batched mode 3)
+   E ie             6922/6922 identical
+   C cpu            6922/6922 identical
+   M mbc            6922/6922 identical
+   W wram           6922/6922 identical
+   T vram           6922/6922 identical
+   O oam            6922/6922 identical
+aligned after 3123 SameBoy boot events; 1573437 SameBoy / 1532747 rs-pokegb events
+1532747 of the 1532747 overlapping events are identical in kind, channel and value
+1532745 of those land on the same APU tick; other deltas [(-1, 2)]
+   (2 one tick early, inside SameBoy's per-block sweep step)
+20 of the 20 LCD on/off transitions land on the same tick, 10 complete off periods
+   blank for 11.11 frames  ( 186.0 ms)
+   blank for  3.54 frames  (  59.2 ms)
+   blank for  4.81 frames  (  80.5 ms)
+   blank for  4.99 frames  (  83.5 ms)
+   blank for  3.74 frames  (  62.7 ms)
+   blank for  4.12 frames  (  69.0 ms)
+   blank for  6.90 frames  ( 115.4 ms)
+   blank for  4.00 frames  (  66.9 ms)
+   blank for  6.92 frames  ( 115.9 ms)
+   blank for  5.20 frames  (  87.0 ms)
+aligned 1.403 s into SameBoy's output (its boot ROM)
+38.6 s compared
+gain ratio rs-pokegb/SameBoy  0.9991
+waveform correlation         0.9956
