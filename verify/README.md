@@ -208,10 +208,14 @@ not emulation of the Game Boy, and a `rand()` cannot be matched.
 
 * **Mode-3 pixel timing.** rs-pokegb used to push pixel *x* at a fixed dot
   92 + *x*, with no fetcher penalties, so a video register written mid-line took
-  effect a few pixels late. Two penalties account for every case the tapes
-  reach: mode 3 starts by fetching a tile and discarding `SCX & 7` pixels of it,
-  and the window taking over part-way along a line throws the background fetch
-  away and refills it.
+  effect a few pixels late. Penalties bolted onto that loop got most of the way
+  and then stopped: what a mid-line write does to the picture depends on which
+  state the fetcher is in and how full the pixel FIFO is, and a loop over pixels
+  has neither. The renderer is now SameBoy's machine -- a seven-state fetcher
+  feeding a 16-deep background FIFO, an object FIFO overlaid on it, and one dot
+  per step that renders a pixel if it can and then advances the fetcher. The
+  8-pixel junk row, the fractional-scroll discards, the object fetch's stall and
+  the window's FIFO flush all fall out of it. `plan.md` §4 has the measurements.
 
 ## Which DMG quirks Blue actually reaches
 
