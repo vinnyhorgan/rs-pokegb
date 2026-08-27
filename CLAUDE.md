@@ -1,0 +1,119 @@
+# rs-pokegb — working notes for Claude Code
+
+A single-file Rust Game Boy emulator (`src/main.rs`, ~2500 lines) that runs
+Pokémon Blue and nothing else. It is **cycle-identical to SameBoy** on every
+observable the harness can name, over a 9500-frame DMG tape and all 317,695
+frames of MrWint's world-record TAS. `plan.md` §0 has the numbers.
+
+That property is the entire value of this repository. It took weeks to reach and
+one careless commit to lose. Everything below exists to protect it.
+
+## The invariant
+
+**Never commit a change without measuring both tapes.** Not one. Both.
+
+The most expensive mistake of the whole project was an AGB-gated change measured
+only on the DMG tape, where it was a no-op. It was correct-looking, mechanically
+motivated by SameBoy's source, and wrong: 15,976 of the first 41,583 AGB frames.
+It nearly shipped. `plan.md` §4.1 records it with the number attached.
+
+The reference is SameBoy, patched with `verify/sameboy.patch`. Where SameBoy is
+wrong about hardware, rs-pokegb must be wrong in exactly the same way — with two
+named exceptions in `plan.md` §0 where SameBoy knowingly is not cycle-exact and
+this emulator deliberately is not bug-compatible. **Do not "fix" those two to
+make a number read 100%.** It would make the emulator less accurate to make the
+report prettier, and the comparison scripts already account for them.
+
+## The loops
+
+```
+verify/build.sh                                     regenerate + build harness
+verify/quick.sh                                     DMG, rs side only     ~25 s
+verify/run.sh ~/blue/SameBoy                        DMG, everything      ~7 min
+verify/tas/deep.sh --rs-only 42000                  AGB, 13 columns      ~70 s
+verify/tas/deep.sh --rs-only                        AGB, whole movie     ~9 min
+verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   ~16 min
+verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin  ~25 min
+```
+
+Iterate on `quick.sh` + `deep.sh --rs-only 42000` — between them, about 90
+seconds covers the first instance of every fault class found so far. Run the
+full `run.sh` and `replay.sh` before believing any final number: `run.sh` also
+checks the APU event stream, the LCD flashes, the rendered audio, and diffs its
+own summary against the checked-in `verify/expected.txt`. Both exit non-zero on
+any difference, so they are safe to trust in a script.
+
+`run.sh` must be run once before `quick.sh` (it lays down SameBoy's side), and
+`replay.sh` once before `deep.sh` (it writes `run/handoff.txt`).
+
+## Rules that cost real time to learn
+
+- **Never `git checkout`, `git restore` or `git reset --hard` a file** to undo an
+  experiment. Copy it aside first. The user has stopped this once already.
+- **Never commit in the SameBoy tree.** Its changes belong in
+  `verify/sameboy.patch`, regenerated with `git diff 213a12c` from
+  `~/blue/SameBoy`. Generating it from the uncommitted diff alone silently drops
+  anything that was committed there, and the patch then applies but is missing
+  hooks — a defect that was live in this repo for weeks.
+- **`cd` persists between Bash calls.** Several measurements in this project were
+  invalid because a command block ran in a stale directory — including a
+  four-variant sweep that measured an unmodified binary and looked conclusive.
+  Prefix with `cd /home/dvh/blue/rs-pokegb &&` or use absolute paths.
+- **A failed build silently reuses the last binary.** `verify/build.sh` exists
+  because `cargo build | grep error || true` returns grep's status. If a sweep
+  reports the same number for every variant, suspect this first.
+- **Cap parallelism, and never `pkill -f <pattern>`** — it matches the agent's own
+  shell. Kill by PID, or `pkill -9 -x sameboy_tester`. Two full runs at once is
+  the limit; the user has been bitten by a fleet of testers eating the machine.
+- **New constants must sit after `const F_MASK`** in `src/main.rs` —
+  `verify/mkharness.py` slices the file from there to build the harness.
+- **`mkharness.py` splices by exact string match.** A `str.replace` that does not
+  match produces a harness missing the hook, and the symptom is an instrument
+  that simply never fires. Every splice asserts; keep it that way.
+- `plan.md` §10 has the rest — `PG_AGB=1`, `SB_RENDER=1`, `--length` in seconds,
+  the handoff dot rotation. Read it before debugging anything that looks
+  impossible.
+
+## Where the knowledge is
+
+| file | what it holds |
+|---|---|
+| `plan.md` | the goal, the acceptance criterion, every fault found and how, §4.1 what was tried and did nothing, §10 the traps |
+| `verify/README.md` | what the DMG comparison measures, what each difference is, which DMG quirks Blue actually reaches |
+| `verify/tas/README.md` | the movie, how it was made to sync, the three-emulator replay, the deep comparison |
+| `README.md` | the short version, for a reader who has not been here |
+
+`plan.md` §4.1 is the most valuable page in the repository: it is a list of
+plausible, well-motivated changes that were measured and produced nothing.
+**Add to it rather than rediscovering it.** Every negative result in it cost
+between twenty minutes and a day.
+
+## Instruments
+
+`SB_*` variables go to the patched `sameboy_tester`, `PG_*` to the harness built
+from `src/main.rs`; the pairs write the same format so their outputs diff.
+
+| pair | dumps |
+|---|---|
+| `SB_EXEC` / `PG_EXEC` | one line per instruction: `cycle pc div` |
+| `SB_HASH` / `PG_HWFRAMES` | the thirteen-column frame hash |
+| `SB_SDUMP` / `PG_SDUMP` | one byte per pixel, one file per frame |
+| `SB_PXLOG` / `PG_PXLOG` | `frame:line:path` — one line per **dot** of one scanline: fetcher state, FIFO depth, `position_in_line`, `lcd_x`, window registers |
+
+Pixel-level faults are invisible to hashes and obvious in a `PXLOG` diff. The
+last 29 wrong frames in the movie were closed by pasting two of them side by
+side and reading off the dot they stopped agreeing on. Reach for the instrument
+before reaching for a theory — this project's history is mostly a record of
+plausible theories being wrong and one trace settling it in minutes.
+
+## Scope
+
+`plan.md` §9: this runs Pokémon Blue. No timer, no serial, no link cable, no
+STAT interrupt, no 8×16 sprites, no MBC beyond Blue's two bank registers. Blue
+reaches none of it. Adding any of it to chase a test ROM is out of scope, and
+adding it would risk the invariant for nothing.
+
+## Commits
+
+Per the user's global instruction: one commit per unit of work, however small;
+subject line only, under 80 characters, all lowercase, no trailing period.
