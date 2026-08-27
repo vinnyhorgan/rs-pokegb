@@ -99,6 +99,16 @@ recorded. The run reaches 8 badges and ends in the Hall of Fame.
 | `gbdrv.cpp`, `build.sh` | the libgambatte driver -- the reference replay |
 | `cmp.py` | align a SameBoy trace against a Gambatte trace and report the first mismatch |
 | `transcript.py` | turn a text dump into readable dialogue |
+| `deep.sh` | the thirteen-column comparison over the whole movie, or `--rs-only` |
+| `gambatte.patch` | optional: logs every blit and every LCDC bit-7 change out of libgambatte |
+
+`gambatte.patch` applies to `gambatte-core` at `5a41a68` and adds no behaviour.
+It exposes a `gb_blitlog` FILE the driver can point at, which prints the cycle
+of every blit -- with `lcden` and `blanklcd_` -- and of every LCDC bit-7 write.
+That is what settled which frame Gambatte actually shows while the LCD is off,
+and therefore what the frame indices in `cmp.py` mean. It is not needed to
+replay the movie; it is needed the next time three emulators disagree about
+what a frame *is*.
 
 `--trace` writes one line per frame: cycle, DIV, map, coordinates, party size,
 Pokédex count, badges, money, in-battle flag, `hJoyPressed`, `hJoyHeld`.

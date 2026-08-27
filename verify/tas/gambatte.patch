@@ -1,0 +1,33 @@
+diff --git a/libgambatte/src/memory.cpp b/libgambatte/src/memory.cpp
+index 3e73668..417a24f 100644
+--- a/libgambatte/src/memory.cpp
++++ b/libgambatte/src/memory.cpp
+@@ -27,6 +27,9 @@
+ #include <algorithm>
+ #include <cstring>
+ 
++#include <cstdio>
++std::FILE *gb_blitlog = 0;
++
+ using namespace gambatte;
+ 
+ namespace {
+@@ -244,6 +247,9 @@ unsigned long Memory::event(unsigned long cc) {
+ 		{
+ 			bool const lcden = ioamhram_[0x140] & lcdc_en;
+ 			unsigned long blitTime = intreq_.eventTime(intevent_blit);
++			if (gb_blitlog)
++				std::fprintf(gb_blitlog, "blit %lu lcden=%d blank=%d fire=%d\n",
++				             blitTime, (int)lcden, (int)blanklcd_, (int)(lcden | blanklcd_));
+ 
+ 			if (lcden | blanklcd_) {
+ 				lcd_.updateScreen(blanklcd_, cc, 0);
+@@ -1137,6 +1143,8 @@ void Memory::nontrivial_ff_write(unsigned const p, unsigned data, unsigned long
+ 				unsigned const stat = data & lcdc_en ? ioamhram_[0x141] : lcd_.getStat(ioamhram_[0x145], cc);
+ 				bool const hdmaEnabled = lcd_.hdmaIsEnabled();
+ 
++				if (gb_blitlog)
++					std::fprintf(gb_blitlog, "lcdc %lu on=%d\n", cc, (int)!!(data & lcdc_en));
+ 				lcd_.lcdcChange(data, cc);
+ 				ioamhram_[0x144] = 0;
+ 				ioamhram_[0x141] &= 0xF8;
