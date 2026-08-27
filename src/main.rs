@@ -11,24 +11,20 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 const F_MASK: [u8; 4] = [128, 128, 16, 16];
 
-// Dots the fetcher loses when the window takes over part-way along a line.
-const WINDOW_STALL: u8 = 6;
 // Dots into the scanline, counting from where SameBoy's display state machine
-// starts one.  LY moves three dots in; the v-blank flag goes up seven dots into
-// line 144; the fetcher samples SCX to decide how many pixels to discard, and
-// the first pixel leaves it twelve dots after that.
+// starts one.  LY moves three dots in; the v-blank flag goes up five dots into
+// line 144; the OAM scan runs from dot 4 and mode 3 is declared at dot 84,
+// though the fetcher does not turn over until a few dots after that.
 const LY_DOT: u16 = 3;
 const VBLANK_DOT: u16 = 5;
 // Where the OAM scan begins and where mode 3 takes over from it.
 const MODE2_DOT: u16 = 4;
 const MODE3_DOT: u16 = 84;
-// Mode 3 lasts this many dots when nothing extends it, plus SCX & 7.
-const MODE3_LEN: u16 = 172;
-const SCX_LATCH: u16 = 87;
+// The dot the fetcher and the two pixel FIFOs actually start turning on.
+const MODE3_START: u16 = 91;
 // Where the counter restarts when the LCD is switched back on: seven dots short
 // of a line boundary, so that the first LY move lands a full line later.
 const LCD_START_DOT: u16 = 7;
-const FIRST_PIXEL: u16 = 99;
 
 // RGBA bytes packed little-endian: the four background shades, then the four
 // sprite shades.
@@ -91,14 +87,37 @@ struct Gb {
     // scan: it reports mode 0 where every other line reports mode 2.
     lcd_first: bool,
     // Mode 3 begins by fetching a whole tile and discarding SCX & 7 pixels of it,
-    // so every pixel on the line leaves the fetcher that many dots late.  It only
-    // shows when a video register is written mid-line.
-    mode3_delay: u16,
-    // Pixels pushed out on this line so far, and dots the fetcher is stalled for.
-    px: u8,
-    // the pixel whose objects have already paid for their fetch
-    obj_x: u8,
-    stall: u8,
+    // Mode 3: a tile fetcher feeding an eight-pixel FIFO, and a second FIFO the
+    // objects are overlaid into.  `pil` is the fetcher's position along the
+    // line and runs from -16; `lcd_x` is the pixel actually being written, and
+    // the two only agree once the fractional scroll has been discarded.
+    m3: bool,
+    pil: u8,
+    lcd_x: u8,
+    fetch_state: u8,
+    cur_tile: u8,
+    tile_addr: u16,
+    data_addr: u16,
+    tile_data: [u8; 2],
+    // eight two-bit pixels, head first
+    bg_fifo: u16,
+    bg_size: u8,
+    // eight four-bit items: colour, palette, and the priority bit
+    oam_fifo: u32,
+    // The window is armed for the frame by WY and takes over the line when WX
+    // matches; from there the fetcher counts its own tiles and its own lines.
+    wx_trig: bool,
+    window_tile_x: u8,
+    win_fetching: bool,
+    insert_bg: bool,
+    frac_scroll: bool,
+    // An object stops the fetcher for six dots plus however long the fetch
+    // already in flight has left to run.  `obj_phase` is where in that it is.
+    in_obj: bool,
+    obj_phase: u8,
+    obj_tile: u8,
+    obj_flags: u8,
+    obj_data: [u8; 2],
     // A DMG takes a few cycles to wire up the other half of the key matrix, and
     // during that window both halves are wired at once -- though the register
     // still reads back the selection that was just written.  Gen 1 reads FF00
@@ -113,8 +132,6 @@ struct Gb {
     dma_dest: u8,
     dma_src: u16,
     dma_acc: u8,
-    window_on: bool,
-    window_x: u8,
     window_line: u8,
     prev_cycles: u16,
     cycles: u16,
@@ -153,17 +170,32 @@ impl Gb {
             bus2: [0; 2],
             mode3_end: 0,
             lcd_first: false,
-            mode3_delay: 0,
-            px: 0,
-            obj_x: 255,
-            stall: 0,
+            m3: false,
+            pil: 240,
+            lcd_x: 0,
+            fetch_state: 0,
+            cur_tile: 0,
+            tile_addr: 0,
+            data_addr: 0,
+            tile_data: [0; 2],
+            bg_fifo: 0,
+            bg_size: 0,
+            oam_fifo: 0,
+            wx_trig: false,
+            window_tile_x: 0,
+            win_fetching: false,
+            insert_bg: false,
+            frac_scroll: false,
+            in_obj: false,
+            obj_phase: 0,
+            obj_tile: 0,
+            obj_flags: 0,
+            obj_data: [0; 2],
             joyp_delay: 0,
             joyp_switch: 0,
             dma_dest: 0xA1,
             dma_src: 0,
             dma_acc: 0,
-            window_on: false,
-            window_x: 0,
             window_line: 255,
             prev_cycles: 0,
             cycles: 0,
@@ -492,15 +524,342 @@ impl Gb {
         }
     }
 
-    fn get_color(&self, tile: usize, y_offset: usize, x_offset: u8) -> u8 {
-        let d = tile * 16 + y_offset * 2;
-        (self.video_ram[d + 1] >> x_offset) % 2 * 2 + (self.video_ram[d] >> x_offset) % 2
-    }
-
     // condition field of a jump: NZ Z NC C, or unconditional for `always`
     fn cond(&self, opcode: u8, always: u8) -> bool {
         let r = ((opcode >> 3) & 3) as usize;
         opcode == always || (self.reg8[F] & F_MASK[r] == 0) ^ (r & 1 == 1)
+    }
+
+
+    fn vram(&self, a: u16) -> u8 {
+        self.video_ram[a as usize & 8191]
+    }
+
+    // The row the fetcher is on: the window keeps its own line counter, which
+    // only moves on the lines the window actually took over.
+    fn fetcher_y(&self) -> u8 {
+        if self.wx_trig { self.window_line } else { self.line.wrapping_add(self.io[322]) }
+    }
+
+    fn tile_base(&self) -> u16 {
+        if self.io[LCDC] & 16 != 0 {
+            self.cur_tile as u16 * 16
+        } else {
+            (self.cur_tile as i8 as i32 * 16 + 0x1000) as u16
+        }
+    }
+
+    // Six steps of two dots each -- address, then read -- and then a push that
+    // waits for the FIFO to drain before it can hand over its eight pixels.
+    fn fetch_step(&mut self) {
+        match self.fetch_state {
+            0 => {
+                let lcdc = self.io[LCDC];
+                if lcdc & 32 == 0 {
+                    self.wx_trig = false;
+                }
+                let map: u16 = if (lcdc & 8 != 0 && !self.wx_trig)
+                    || (lcdc & 64 != 0 && self.wx_trig) { 0x1C00 } else { 0x1800 };
+                let y = self.fetcher_y();
+                let x = if self.wx_trig {
+                    self.window_tile_x
+                } else if self.pil.wrapping_add(16) < 8 {
+                    self.io[323] >> 3
+                } else {
+                    // A CGB reads the tile one pixel earlier than a DMG does,
+                    // except while an object fetch has the bus.
+                    let back = (self.agb && !self.in_obj) as u16;
+                    (((self.io[323] as u16 + self.pil as u16 + 8 - back) / 8) & 31) as u8
+                };
+                self.tile_addr = map + x as u16 + (y as u16 / 8) * 32;
+                self.fetch_state = 1;
+            }
+            1 => {
+                self.cur_tile = self.vram(self.tile_addr);
+                self.fetch_state = 2;
+            }
+            2 => {
+                let y = self.fetcher_y();
+                self.data_addr = self.tile_base() + (y & 7) as u16 * 2;
+                self.fetch_state = 3;
+            }
+            3 => {
+                self.tile_data[0] = self.vram(self.data_addr);
+                self.fetch_state = 4;
+            }
+            4 => {
+                let y = self.fetcher_y();
+                self.data_addr = self.tile_base() + (y & 7) as u16 * 2 + 1;
+                self.fetch_state = 5;
+            }
+            5 => {
+                self.tile_data[1] = self.vram(self.data_addr);
+                if self.wx_trig {
+                    self.window_tile_x = (self.window_tile_x + 1) & 31;
+                }
+                self.fetch_push();
+            }
+            _ => self.fetch_push(),
+        }
+    }
+
+    fn fetch_push(&mut self) {
+        self.fetch_state = 6;
+        if self.bg_size != 0 {
+            return;
+        }
+        // A DMG that has armed the window and then switched it off again pushes
+        // one blank pixel instead of the row, once, where the window would have
+        // started.  A CGB does not.
+        if !self.agb && self.wy_trig && self.io[LCDC] & 32 == 0 {
+            let mut logical = self.pil.wrapping_add(7);
+            if logical > 167 {
+                logical = 0;
+            }
+            if self.io[331] == logical {
+                self.bg_fifo = 0;
+                self.bg_size = 1;
+                return;
+            }
+        }
+        let (lo, hi) = (self.tile_data[0] as u16, self.tile_data[1] as u16);
+        let mut f = 0u16;
+        for k in 0..8 {
+            let px = (lo >> (7 - k)) & 1 | ((hi >> (7 - k)) & 1) << 1;
+            f |= px << (14 - 2 * k);
+        }
+        self.bg_fifo = f;
+        self.bg_size = 8;
+        self.fetch_state = 0;
+    }
+
+    // Where along the line an object has to sit to be fetched now.  Everything
+    // still inside the discarded pixels counts as x = 0.
+    fn x_match(&self) -> u8 {
+        let r = self.pil.wrapping_add(8);
+        if r > 0xF0 { 0 } else { r }
+    }
+
+    fn obj_line_addr(&self) -> u16 {
+        let mut ty = self.line.wrapping_sub(self.objs[self.n_objs as usize - 1][0]) & 7;
+        if self.obj_flags & 64 != 0 {
+            ty ^= 7;
+        }
+        self.obj_tile as u16 * 16 + ty as u16 * 2
+    }
+
+    // The object's eight pixels go under whatever is already in the FIFO: the
+    // first object fetched on a given pixel wins it, which on a DMG is the one
+    // with the lowest X and then the lowest OAM index.
+    fn overlay_object(&mut self) {
+        let flip = self.obj_flags & 32 != 0;
+        let pal = (self.obj_flags >> 4) & 1;
+        let prio = (self.obj_flags >> 7) & 1;
+        for k in 0..8u32 {
+            let b = if flip { k } else { 7 - k };
+            let px = (self.obj_data[0] >> b) & 1 | ((self.obj_data[1] >> b) & 1) << 1;
+            if px == 0 {
+                continue;
+            }
+            let sh = 28 - 4 * k;
+            if (self.oam_fifo >> sh) & 3 == 0 {
+                self.oam_fifo = (self.oam_fifo & !(0xF << sh))
+                    | ((px | pal << 2 | prio << 3) as u32) << sh;
+            }
+        }
+    }
+
+    fn render_pixel(&mut self) {
+        let lcdc = self.io[LCDC];
+        // Nothing moves at all while an object at x = 0 is still pending.
+        if self.n_objs != 0 && (lcdc & 2 != 0 || self.agb)
+            && self.objs[self.n_objs as usize - 1][1] == 0 {
+            return;
+        }
+        if self.bg_size == 0 {
+            return;
+        }
+        let bg = if self.insert_bg {
+            self.insert_bg = false;
+            0
+        } else {
+            let p = (self.bg_fifo >> 14) as u8 & 3;
+            self.bg_fifo <<= 2;
+            self.bg_size -= 1;
+            p
+        };
+        let it = (self.oam_fifo >> 28) as u8;
+        self.oam_fifo <<= 4;
+        let mut draw_obj = false;
+        let mut bg_prio = false;
+        if it & 3 != 0 && lcdc & 2 != 0 {
+            draw_obj = true;
+            bg_prio = it & 8 != 0;
+        }
+
+        // The pixels the fractional scroll throws away.  Which of them goes is
+        // decided here rather than by a counter, because the window restarting
+        // mid-line can move where the boundary falls.
+        if self.pil.wrapping_add(16) < 8 {
+            if self.pil == 239 {
+                self.pil = 240;
+            } else if self.pil & 7 == self.io[323] & 7 {
+                self.pil = 248;
+            } else if self.win_fetching && self.pil & 7 == 6 && self.io[323] & 7 == 7 {
+                self.pil = 248;
+            } else if self.pil == 247 {
+                self.pil = 240;
+                return;
+            } else {
+                self.frac_scroll = true;
+            }
+        }
+        self.win_fetching = false;
+        if self.pil >= 160 {
+            self.pil = self.pil.wrapping_add(1);
+            return;
+        }
+
+        let mut colour = if lcdc & 1 != 0 { bg } else { 0 };
+        if colour != 0 && bg_prio {
+            draw_obj = false;
+        }
+        let pidx = if draw_obj { 1 + ((it >> 2) & 1) as usize } else { 0 };
+        if draw_obj {
+            colour = it & 3;
+        }
+        self.frame_buffer[self.line as usize * 160 + self.lcd_x as usize] =
+            PALETTE[((self.io[327 + pidx] >> (2 * colour)) as usize % 4 + pidx * 4) & 7];
+        self.pil = self.pil.wrapping_add(1);
+        self.lcd_x += 1;
+    }
+
+    fn m3_start(&mut self) {
+        self.bg_fifo = 0;
+        self.oam_fifo = 0;
+        self.bg_size = 8;
+        self.lcd_x = 0;
+        self.fetch_state = 0;
+        self.obj_phase = 0;
+        self.in_obj = false;
+        self.insert_bg = false;
+        self.m3 = true;
+    }
+
+    // One dot of the object fetch: it holds the bus for six dots, and before
+    // those it waits for the background fetch already in flight to reach its
+    // last read.
+    fn obj_dot(&mut self) {
+        if self.obj_phase == 1 {
+            if self.fetch_state < 5 || self.bg_size == 0 {
+                self.fetch_step();
+                return;
+            }
+            self.obj_phase = 2;
+        }
+        match self.obj_phase {
+            2 => {
+                self.fetch_step();
+                self.obj_phase = 3;
+            }
+            3 => {
+                self.fetch_step();
+                let i = self.objs[self.n_objs as usize - 1][2] as usize;
+                self.obj_tile = self.io[i + 2];
+                self.obj_flags = self.io[i + 3];
+                self.obj_phase = 4;
+            }
+            4 => self.obj_phase = 5,
+            5 => {
+                let a = self.obj_line_addr();
+                self.obj_data[0] = self.vram(a);
+                self.obj_phase = 6;
+            }
+            6 => self.obj_phase = 7,
+            _ => {
+                self.in_obj = false;
+                let a = self.obj_line_addr();
+                self.obj_data[1] = self.vram(a + 1);
+                self.overlay_object();
+                self.n_objs -= 1;
+                let xm = self.x_match();
+                self.obj_phase = if self.n_objs != 0
+                    && (self.io[LCDC] & 2 != 0 || self.agb)
+                    && self.objs[self.n_objs as usize - 1][1] == xm
+                {
+                    self.in_obj = true;
+                    1
+                } else {
+                    0
+                };
+            }
+        }
+    }
+
+    fn m3_dot(&mut self) {
+        if self.obj_phase != 0 {
+            self.obj_dot();
+            return;
+        }
+        let lcdc = self.io[LCDC];
+        let wx = self.io[331];
+        // The window takes over the moment WX names the pixel after this one.
+        // What is in the FIFO is thrown away and the fetcher restarts.
+        if !self.wx_trig && self.wy_trig && lcdc & 32 != 0 {
+            let go = if wx == 0 {
+                self.pil == 249
+                    || (self.pil == 240 && self.io[323] & 7 != 0)
+                    || (241..=248).contains(&self.pil)
+            } else if wx < 166 + self.agb as u8 {
+                wx == self.pil.wrapping_add(7)
+            } else {
+                false
+            };
+            if go {
+                self.window_line = self.window_line.wrapping_add(1);
+                self.window_tile_x = 0;
+                self.bg_fifo = 0;
+                self.bg_size = 0;
+                self.wx_trig = true;
+                self.fetch_state = 0;
+                self.win_fetching = true;
+            }
+        }
+        if wx == self.pil.wrapping_add(7) && (!self.agb || wx == 0) && self.wx_trig
+            && !self.win_fetching && self.fetch_state == 0 && self.bg_size == 8 {
+            self.insert_bg = true;
+        }
+        let xm = self.x_match();
+        while self.n_objs != 0 && self.objs[self.n_objs as usize - 1][1] < xm {
+            self.n_objs -= 1;
+        }
+        if self.n_objs != 0 && (lcdc & 2 != 0 || self.agb)
+            && self.objs[self.n_objs as usize - 1][1] == xm {
+            self.in_obj = true;
+            self.obj_phase = 1;
+            self.obj_dot();
+            return;
+        }
+        self.in_obj = false;
+        self.render_pixel();
+        self.fetch_step();
+    }
+
+    fn m3_end(&mut self) {
+        self.m3 = false;
+        self.pil = 240;
+        self.frac_scroll = false;
+        // If the fetcher outran the pixels, the rest of the line holds the last
+        // colour it managed to put down.
+        while self.lcd_x < 160 {
+            let i = self.line as usize * 160 + self.lcd_x as usize;
+            self.frame_buffer[i] = if self.lcd_x == 0 { PALETTE[0] } else { self.frame_buffer[i - 1] };
+            self.lcd_x += 1;
+        }
+        if self.line == 143 {
+            self.window_line = 255;
+        }
+        self.wx_trig = false;
     }
 
     fn ppu_run(&mut self, target: u16) {
@@ -572,134 +931,35 @@ impl Gb {
                         }
                         if self.n_objs < 10
                             && ly.wrapping_sub(self.bus2[0]).wrapping_add(16) < 8 {
-                            self.objs[self.n_objs as usize] =
-                                [self.bus2[0], self.bus2[1], s as u8];
+                            // The scan keeps its ten in descending X, and among
+                            // equal X in descending OAM order, so that walking
+                            // it backwards during mode 3 hands the fetcher the
+                            // leftmost object first and, for a tie, the one the
+                            // scan found first.  That is the DMG's priority.
+                            let mut j = 0;
+                            while j < self.n_objs as usize && self.objs[j][1] > self.bus2[1] {
+                                j += 1;
+                            }
+                            let mut k = self.n_objs as usize;
+                            while k > j {
+                                self.objs[k] = self.objs[k - 1];
+                                k -= 1;
+                            }
+                            self.objs[j] = [self.bus2[0], self.bus2[1], s as u8];
                             self.n_objs += 1;
                         }
                     }
                 }
-                if self.ppu_dot == MODE3_DOT && ly < 144 {
-                    // With nothing to fetch but the background, mode 3 is exactly
-                    // one tile's warm-up plus 160 pixels.  Objects and the window
-                    // both make it run long, and how long only comes out of the
-                    // fetcher, so leave that end open.
-                    self.mode3_end = if self.n_objs == 0 && !(self.wy_trig && self.io[LCDC] & 32 != 0) {
-                        MODE3_DOT + MODE3_LEN + (self.io[323] & 7) as u16
-                    } else {
-                        0
-                    };
+                if self.ppu_dot == MODE3_START && ly < 144 {
+                    self.m3_start();
                 }
-                if self.ppu_dot == SCX_LATCH {
-                    let d = (self.io[323] & 7) as u16;
-                    self.mode3_delay = if d != 0 { d + 1 } else { 0 };
-                    self.px = 0;
-                    self.obj_x = 255;
-                    self.stall = 0;
-                    self.window_on = false;
-                }
-                let first = FIRST_PIXEL + self.mode3_delay;
-                // Mode 3 can run long when the fetcher stalls.
-                if self.ppu_dot >= first && self.px < 160
-                    && ly < 144 && self.stall != 0 {
-                    self.stall -= 1;
-                } else if self.ppu_dot >= first && self.px < 160
-                    && ly < 144 {
-                    let x = self.px;
-                    let lcdc = self.io[LCDC];
-                    // Every object on the line stops the background fetcher for
-                    // six dots while its two tile bytes are read, at the pixel
-                    // where it starts.  A CGB reads them whether or not objects
-                    // are enabled; a DMG skips the whole thing.
-                    if self.obj_x != x {
-                        self.obj_x = x;
-                        if lcdc & 2 != 0 || self.agb {
-                            let mut pen = 0u8;
-                            for i in 0..self.n_objs as usize {
-                                if self.objs[i][1].saturating_sub(8) == x {
-                                    // The first object of the group also waits
-                                    // for the fetch already in flight to reach
-                                    // its last read; the ones behind it do not.
-                                    pen += if pen == 0 {
-                                        6 + 5u8.saturating_sub(x.wrapping_add(self.io[323]) & 7)
-                                    } else {
-                                        6
-                                    };
-                                }
-                            }
-                            self.stall += pen;
-                        }
-                    }
-                    if self.stall != 0 {
-                        self.stall -= 1;
-                    } else {
-                    let (scy, scx, wy, wx) = (self.io[322], self.io[323], self.io[330], self.io[331]);
-
-                    // The window takes over the moment WX matches, and keeps its own
-                    // pixel and line counters from there on.  The line counter only
-                    // moves on the lines where that actually happened: Pokemon slides
-                    // a picture in by lowering WX mid-frame, which leaves the line the
-                    // write lands on without a match, and every line after it a row
-                    // behind.
-                    if !self.window_on && lcdc & 32 != 0 && ly >= wy && x.wrapping_add(7) == wx {
-                        self.window_on = true;
-                        self.window_x = 0;
-                        self.window_line = self.window_line.wrapping_add(1);
-                        // The background fetch in flight is thrown away and refilled.
-                        self.stall = WINDOW_STALL;
-                    } else {
-                    let is_window = self.window_on;
-                    let x_offset = if is_window { self.window_x } else { x.wrapping_add(scx) };
-                    let y_offset = if is_window { self.window_line } else { ly.wrapping_add(scy) };
-                    self.window_x = self.window_x.wrapping_add(is_window as u8);
-                    let map = if lcdc & (if is_window { 64 } else { 8 }) != 0 { 7 } else { 6 };
-                    let tile = self.video_ram[map << 10 | (y_offset as usize / 8 * 32 + x_offset as usize / 8)];
-                    let mut palette_index = 0;
-                    let mut color = self.get_color(
-                        (256 + tile as i8 as i32) as usize,
-                        (y_offset & 7) as usize,
-                        7u8.wrapping_sub(x_offset) & 7,
-                    );
-
-                    // DMG sprites: only the first 10 on the line (OAM order) are shown;
-                    // among them the lowest X wins, then the lowest OAM index; transparent
-                    // pixels fall through; the winner's BG-priority bit is applied last.
-                    let (mut sprite_x_min, mut sprite_attr, mut sprite_color) = (255u8, 0u8, 0u8);
-                    for i in 0..self.n_objs as usize {
-                        let [oy, ox, at] = self.objs[i];
-                        let row = ly.wrapping_sub(oy).wrapping_add(16);
-                        let sprite_x = x.wrapping_sub(ox).wrapping_add(8);
-                        if sprite_x < 8 && ox < sprite_x_min {
-                            // Mode 2 only read the position; the tile and its
-                            // flags are read now, when the object is fetched.
-                            let (tile, flags) = (self.io[at as usize + 2], self.io[at as usize + 3]);
-                            let tmp_color = self.get_color(
-                                tile as usize,
-                                (row ^ if flags & 64 != 0 { 7 } else { 0 }) as usize,
-                                sprite_x ^ if flags & 32 != 0 { 0 } else { 7 },
-                            );
-                            if tmp_color != 0 {
-                                sprite_x_min = ox;
-                                sprite_attr = flags;
-                                sprite_color = tmp_color;
-                            }
-                        }
-                    }
-                    // Objects are switched off at the pixel, not at the
-                    // fetch: a CGB reads their tiles either way and only
-                    // consults the enable bit as the pixel leaves.
-                    if sprite_color != 0 && lcdc & 2 != 0
-                        && !(sprite_attr & 128 != 0 && color != 0) {
-                        color = sprite_color;
-                        palette_index = 1 + (sprite_attr & 16 != 0) as usize;
-                    }
-
-                    self.frame_buffer[ly as usize * 160 + x as usize] =
-                        PALETTE[((self.io[327 + palette_index] >> (2 * color)) as usize % 4 + palette_index * 4) & 7];
-                    self.px += 1;
-                    if self.px == 160 && self.mode3_end == 0 {
-                        self.mode3_end = self.ppu_dot - 2;
-                    }
-                    }
+                if self.m3 {
+                    self.m3_dot();
+                    // Mode 3 is over when the fetcher has pushed the hundred and
+                    // sixtieth pixel past the end of the line, and not before.
+                    if self.pil == 160 {
+                        self.mode3_end = self.ppu_dot;
+                        self.m3_end();
                     }
                 }
 
@@ -708,7 +968,8 @@ impl Gb {
                 self.line = 0;
                 self.wy_trig = false;
                 self.ppu_dot = LCD_START_DOT;
-                self.window_on = false;
+                self.m3 = false;
+                self.wx_trig = false;
                 self.window_line = 255;
                 // The blank panel is still refreshed on the same cadence a drawn
                 // frame would be, so the window keeps its pace with the LCD off.
