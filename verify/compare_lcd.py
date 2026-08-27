@@ -46,3 +46,5 @@ for tick, span in off:
     print(f"   blank for {span * 2 / 70224:5.2f} frames  ({span * 2 / 4194304 * 1000:6.1f} ms)")
 for i, s, p in bad[:10]:
     print(f"   transition {i} differs: SameBoy {s}, rs-pokegb {p} (offset {base})")
+
+sys.exit(1 if bad else 0)

@@ -56,3 +56,8 @@ print(f"aligned {off / 48000:.3f} s into SameBoy's output (its boot ROM)")
 print(f"{n / 48000:.1f} s compared")
 print(f"gain ratio rs-pokegb/SameBoy  {b.std() / a.std():.4f}")
 print(f"waveform correlation         {np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)):.4f}")
+# The bar is not "sounds the same": it is the same numbers.  Report how far the
+# two streams stay bit-identical, because that is the criterion.
+same = int(np.argmax(a != b)) if (a != b).any() else n
+print(f"bit-identical for            {same} of {n} samples ({same / 48000:.3f} s)")
+sys.exit(0 if same == n else 1)

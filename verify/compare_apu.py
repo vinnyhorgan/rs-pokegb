@@ -51,3 +51,5 @@ else:
     bad = [(i, sb[i][0] - off, pg[i][0], key(pg[i])) for i in range(n) if sb[i][0] - off != pg[i][0]]
     for b in bad:
         print("   tick differs:", b)
+
+sys.exit(1 if kindbad is not None or dt[0] != compared else 0)
