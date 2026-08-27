@@ -99,13 +99,15 @@ Every difference, and why:
   the first — does not. The game toggles the LCD enable bit 10 times during the
   run, and none of those re-syncs costs a cycle either.
 
-* **One pixel on frame 2581 of `walk.txt`,** at x=17 y=13. The game writes
-  `BGP=0` mid-scanline (PC `$3de8`) on a line where the window is on.
-  rs-pokegb's mode 3 is a fixed 160 dots, one pixel per dot from 92 to 252; a
-  real DMG stretches it when the window takes over mid-line, because the fetcher
-  is thrown away and refilled. So a mid-line palette write lands a few pixels
-  late. Modelling the six-dot refill was tried and diverges the whole run from
-  frame 1415 on; doing it properly needs a real fetcher. **Open.**
+* **Mode-3 timing. FIXED.** rs-pokegb used to push pixel *x* at a fixed dot
+  92 + *x*, with no fetcher penalties, so a video register written mid-line took
+  effect a few pixels late. Two penalties account for every case the tapes
+  reach: mode 3 starts by fetching a tile and discarding `SCX & 7` pixels of it,
+  and the window taking over part-way along a line throws the background fetch
+  away and refills it. `walk.txt` went from 9499/9500 screens to **9500/9500**,
+  frame 2581 included. The `+1` on a non-zero `SCX & 7` is empirical, not
+  derived: it is what both tapes agree on, and forcing it to apply uniformly
+  costs three window frames on `walk.txt`.
 
 * **The channel-3 wave-RAM latch. FIXED.** Stopping the wave channel by
   clearing NR30 while `wave_form_just_read` is set latches the byte at the
