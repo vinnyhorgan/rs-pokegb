@@ -260,9 +260,12 @@ at which each register is latched.
 1. **`Core/display.c:943`.** The background fetcher's tile index is
    `(SCX + position_in_line + 8 - (GB_is_cgb(gb) && !during_object_fetch)) / 8`.
    That `-1` is CGB-only, and the movie runs on AGB. It moves the tile boundary
-   one pixel, which is exactly the signature of the 436 — and it would not touch
-   the DMG tape at all, so it can be tried behind `Gb::agb` at no risk to
-   9500/9500.
+   by one pixel, which is the signature of the 436, and it cannot touch the DMG
+   tape. It is **not** a one-line translation, though: `position_in_line` is the
+   fetcher's position, which runs ahead of the pixel being pushed, so the `-1`
+   compensates for a fetch phase rs-pokegb's per-pixel renderer does not have.
+   Applying it directly to `x + SCX` shifts a whole tile column. It says where
+   the difference lives, not what to type.
 2. **rs-pokegb reads SCX once per pixel; a fetcher reads it once per tile.** The
    renderer recomputes `x_offset = x + SCX` for every pixel, so a mid-line SCX
    write moves the very next pixel. On hardware the fetch that is already in
