@@ -13,8 +13,17 @@ const F_MASK: [u8; 4] = [128, 128, 16, 16];
 
 // Dots the fetcher loses when the window takes over part-way along a line.
 const WINDOW_STALL: u8 = 6;
-// Dot at which the fetcher samples SCX to decide how many pixels to discard.
-const SCX_LATCH: u16 = 80;
+// Dots into the scanline, counting from where SameBoy's display state machine
+// starts one.  LY moves three dots in; the v-blank flag goes up seven dots into
+// line 144; the fetcher samples SCX to decide how many pixels to discard, and
+// the first pixel leaves it twelve dots after that.
+const LY_DOT: u16 = 3;
+const VBLANK_DOT: u16 = 5;
+const SCX_LATCH: u16 = 87;
+// Where the counter restarts when the LCD is switched back on: seven dots short
+// of a line boundary, so that the first LY move lands a full line later.
+const LCD_START_DOT: u16 = 7;
+const FIRST_PIXEL: u16 = 99;
 
 // RGBA bytes packed little-endian: the four background shades, then the four
 // sprite shades.
@@ -112,7 +121,7 @@ impl Gb {
             agb: false,
             blank_frame: false,
             since_present: 0,
-            ppu_dot: 0,
+            ppu_dot: LCD_START_DOT,
             mode3_delay: 0,
             px: 0,
             stall: 0,
@@ -454,25 +463,36 @@ impl Gb {
         self.set_div(div);
         while self.prev_cycles != target {
             if self.io[LCDC] & 128 != 0 {
-                // Mode 3 starts at dot 80 and the first pixel leaves the fetcher 12 dots
-                // later, one per dot after that.  So a write to a video register only
-                // affects the pixels drawn after it -- the wavy screen effect writes SCX
-                // during h-blank, which moves the line after the one being drawn.
+                // A write to a video register only affects the pixels drawn after it --
+                // the wavy screen effect writes SCX during h-blank, which moves the
+                // line after the one being drawn.
+                if self.ppu_dot == 456 {
+                    self.ppu_dot = 0;
+                }
                 self.ppu_dot += 1;
+                if self.ppu_dot == LY_DOT {
+                    self.io[LY] = (self.io[LY] + 1) % 154;
+                }
                 let ly = self.io[LY];
+                if self.ppu_dot == VBLANK_DOT && ly == 144 {
+                    self.io[IF] |= 1;
+                    self.present();
+                    self.blank_frame = false;
+                    self.window_line = 255;
+                }
                 if self.ppu_dot == SCX_LATCH {
                     let d = (self.io[323] & 7) as u16;
                     self.mode3_delay = if d != 0 { d + 1 } else { 0 };
                     self.px = 0;
                     self.stall = 0;
+                    self.window_on = false;
                 }
-                let first = 92 + self.mode3_delay;
-                // Mode 3 can run long when the fetcher stalls, but never past the
-                // point where LY has already moved on.
-                if self.ppu_dot >= first && self.ppu_dot < 452 && self.px < 160
+                let first = FIRST_PIXEL + self.mode3_delay;
+                // Mode 3 can run long when the fetcher stalls.
+                if self.ppu_dot >= first && self.px < 160
                     && ly < 144 && self.stall != 0 {
                     self.stall -= 1;
-                } else if self.ppu_dot >= first && self.ppu_dot < 452 && self.px < 160
+                } else if self.ppu_dot >= first && self.px < 160
                     && ly < 144 {
                     let x = self.px;
                     let lcdc = self.io[LCDC];
@@ -541,26 +561,9 @@ impl Gb {
                     }
                 }
 
-                // LY moves on a few dots before the line actually ends, so a poll that
-                // samples it right on the boundary already sees the new line.
-                if self.ppu_dot == 452 {
-                    self.io[LY] = (self.io[LY] + 1) % 154;
-                }
-
-                if self.ppu_dot == 456 {
-                    if self.io[LY] == 144 {
-                        self.io[IF] |= 1;
-                        self.present();
-                        self.blank_frame = false;
-                        self.window_line = 255;
-                    }
-
-                    self.window_on = false;
-                    self.ppu_dot = 0;
-                }
             } else {
                 self.io[LY] = 0;
-                self.ppu_dot = 0;
+                self.ppu_dot = LCD_START_DOT;
                 self.window_on = false;
                 self.window_line = 255;
                 // The blank panel is still refreshed on the same cadence a drawn
