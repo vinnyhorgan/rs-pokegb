@@ -4,8 +4,10 @@ rs-pokegb claims to run Pokémon Blue as accurately as SameBoy does. This
 directory is the evidence for that claim and the machinery to reproduce it.
 
 ```
-verify/run.sh /path/to/patched/SameBoy        # ~4 minutes, 8000 frames
+verify/run.sh /path/to/patched/SameBoy        # ~5 minutes, 9500 frames
 ```
+
+It exits non-zero if anything differs.
 
 ## What is compared
 
@@ -23,6 +25,14 @@ Two tapes:
   which brings Oak running, and through his cutscene into his lab. Five warps
   and ten LCD-off periods.
 
+**Instruction lockstep.** Both emulators roll an FNV hash over the full record
+`(delta cycle, PC, opcode, AF, BC, DE, HL, SP, IME, DIV)` of every instruction
+and emit one line per 65,536 of them. That is 530 lines rather than 80 GB of
+text, and it is the only stream that can see a divergence which heals before the
+next sample. The cycle is a delta so the two streams do not have to share an
+origin: SameBoy runs a boot ROM first, and both arm at the first instruction at
+PC `$100`.
+
 **Per-frame machine state.** Both emulators hash themselves at PC `$2024`, the
 first instruction of Pokémon's own v-blank handler. That is a point they reach
 on the same instruction, which "a frame" is not.
@@ -35,6 +45,19 @@ on the same instruction, which "a frame" is not.
 | `R` | LCDC SCY SCX BGP OBP0 OBP1 WY WX |
 | `W` | work RAM `C000-DFFF` |
 | `P` | the APU register file `FF10-FF3F` |
+| `H` | HRAM `FF80-FFFE` |
+| `I` | the IO registers rs-pokegb models |
+| `L` | LY and the STAT mode bits |
+| `E` | `IE` |
+| `C` | `AF BC DE HL SP IME` and the 16-bit DIV counter |
+| `S` | cartridge SRAM |
+| `M` | the MBC bank registers |
+
+**And again every 5000 instructions.** One sample per v-blank is one sample per
+70,000 cycles, and its phase inside the frame never moves. A second stream fires
+every 5000 instructions from the first `$2024`, so the phase walks and covers
+the whole of the frame -- including the parts of a scanline the v-blank handler
+never sees.
 
 **Cycle-stamped APU events.** Each emulator logs, against the 2 MHz APU clock:
 every change to a channel's DAC input (`S`), every CPU write to an APU register
@@ -54,82 +77,117 @@ output filter, so `compare_audio.py` renders 40 seconds from both at 48 kHz,
 high-passes SameBoy's with the same one-pole filter rs-pokegb uses (the tester
 leaves its own off), aligns to the sample, and compares.
 
-The analog half of SameBoy's APU (band-limited resampling, DAC discharge, the
-`interference()` noise that calls `rand()`) is deliberately not implemented: it
-is a reconstruction of what a console's analog output stage does to the signal,
-not emulation of the Game Boy, and a `rand()` cannot be matched. That stage is
-the only reason the waveform correlation below is not 1.
-
 ## Results
 
+`walk.txt`, 9500 frames, started from a SameBoy `$100` handoff:
+
 ```
-F screen       8000/8000 frames identical
-T vram         8000/8000 frames identical
-O oam          8000/8000 frames identical
-R video regs   8000/8000 frames identical
-W wram         7998/8000 frames identical   differs at [1, 2]
-P apu regs     8000/8000 frames identical
+== instruction lockstep
+identical over 530 full blocks (34734080 instructions), then one side ran out
 
-1207631 of the 1207631 overlapping events are identical in kind, channel and value
-1207627 of those land on the same APU tick
+== machine state
+-- per frame, at 0x2024: 9500 samples in common
+   F screen  T vram  O oam  R video regs  W wram  P apu regs  H hram
+   I io regs  L ly/stat  E ie  C cpu  S sram  M mbc      all 9500/9500
+-- periodic instruction samples: 6922 samples in common
+   H I L E C M W T O                                     all 6922/6922
+   L ly/stat  (1315 more inside SameBoy's batched mode 3)
 
-10 of the 10 LCD on/off transitions land on the same tick, 5 complete off periods
-   blank for 11.11 frames  ( 186.0 ms)
-   blank for  3.54 frames  (  59.2 ms)
-   blank for  4.81 frames  (  80.5 ms)
-   blank for  4.99 frames  (  83.5 ms)
-   blank for  3.74 frames  (  62.7 ms)
+== cycle-stamped APU events
+1532747 of the 1532747 overlapping events are identical in kind, channel, value
+1532745 of those land on the same APU tick; 2 one tick early
 
-gain ratio rs-pokegb/SameBoy  0.9992
-waveform correlation          0.9894      (37.3 s)
+== the white flashes the frame hashes cannot see
+20 of the 20 LCD on/off transitions land on the same tick, 10 complete off periods
+
+== rendered audio (first 40 s)
+gain ratio rs-pokegb/SameBoy  0.9991
+waveform correlation          0.9956
 ```
 
-Every difference, and why:
+Two measurements are not identical, and neither is an emulation difference.
+Both are places where the reference deliberately stops being cycle-exact.
 
-* **`W` at frames 1 and 2.** `D000-DFFF` before Blue has written it. The game
-  clears `C000-CFFF` at boot and leaves the rest alone, so those two hashes
-  cover bytes neither emulator has ever defined. From frame 3 on, work RAM is
-  identical for the rest of the run.
+* **1315 STAT samples inside SameBoy's batched mode 3.** `mode3_batching_length`
+  in `Core/display.c` renders a whole scanline in one step whenever the line has
+  objects or a window on it *and* the h-blank STAT interrupt is off -- and then
+  leaves `STAT` reading mode 3 for a flat 300 dots, "a bit more than the maximum
+  Mode 3 length", because nothing in the game is watching. On this tape that is
+  three quarters of all visible lines. There is no dot for rs-pokegb to agree
+  on: mode 3 really ends around dot 256 and SameBoy says 389. The tester marks
+  those samples, and `compare_state.py` counts them separately rather than
+  calling them wrong. Everything SameBoy *does* resolve -- mode 0 for the first
+  three dots of a line, the OAM scan from dot 4, mode 3 from dot 84 for
+  `167 + SCX & 7` dots, mode 0 for a dark panel, and no OAM scan at all on the
+  first line after the LCD is switched back on -- rs-pokegb reproduces exactly.
 
-* **One `W 24 77` write, 24 T-cycles early (event 12).** The first NR50 write
-  of the first frame. rs-pokegb has no boot ROM, so the harness seeds it with
-  the LCD phase SameBoy's boot ROM leaves behind, and that seed is only accurate
-  to a scanline. Every v-blank after the first lands on exactly the same cycle:
-  measured over 1680 v-blank dispatches, 1679 sit at one fixed offset and one —
-  the first — does not. The game toggles the LCD enable bit 10 times during the
-  run, and none of those re-syncs costs a cycle either.
+* **Two `S 0 0` events one APU tick early.** Channel 1 being silenced by the
+  sweep unit's overflow check. SameBoy applies a whole `GB_apu_run` block's worth
+  of sweep in one step and stamps the resulting edge with the block's first
+  cycle; rs-pokegb steps one APU tick at a time and resolves it on the tick it
+  falls on. Ten of the twelve sweep kills in the tape land on a block boundary
+  and agree; two are on the second cycle of a two-cycle block.
 
-* **Mode-3 timing. FIXED.** rs-pokegb used to push pixel *x* at a fixed dot
+The rendered audio is correlation rather than identity by construction: the
+analog half of SameBoy's APU (band-limited resampling, DAC discharge, the
+`interference()` noise that calls `rand()`) is deliberately not implemented. It
+is a reconstruction of what a console's analog output stage does to the signal,
+not emulation of the Game Boy, and a `rand()` cannot be matched.
+
+## What it took to get here
+
+* **The EI delay.** `EI` enables interrupts only after the instruction that
+  follows it, so an interrupt already pending gets one more instruction in
+  first. Pokémon's v-blank handler ends in `EI`/`RET`, so this lands on every
+  frame of the game; without it rs-pokegb dispatched one instruction early,
+  every frame, and the two sample streams were permanently off by one.
+
+* **Acknowledging one interrupt, not all of them.** SameBoy clears the single
+  bit it dispatched; rs-pokegb was zeroing the whole of `IF`.
+
+* **A live joypad register.** `FF00`'s low nibble tracks the key matrix
+  continuously and raises `IF` bit 4 on any 1→0 edge, rather than being computed
+  when the CPU reads it.
+
+* **The DMG's key-matrix switching delay.** Selecting the other half of the
+  matrix takes 12 or 24 T-cycles depending on which line is being left and which
+  taken, and during that window *both* halves read as wired -- but the two
+  select bits already read back as written. Gen 1 reads `FF00` six to ten times
+  in a row for exactly this reason. Modelling the delay without the read-time
+  substitution is worse than not modelling it at all: it took lockstep from 238
+  blocks down to 9. With it, 530.
+
+* **OAM DMA a byte at a time.** 161 machine cycles rather than 160 bytes at the
+  write, which is why the routine that starts it is copied into HRAM and spins
+  there until it is done.
+
+* **Counting PPU dots from SameBoy's line boundary**, seven dots later than
+  rs-pokegb used to, so that LY lands at dot 3, the OAM scan at 4 and mode 3 at
+  84 -- the numbers `Core/display.c` actually uses.
+
+* **The LY=153 quirk.** The last line puts 153 in LY for four dots and then
+  reads as line 0 for the remaining 450, so the PPU needs a line counter of its
+  own that is not `LY`.
+
+* **Work RAM at `$DFF3-$DFF5` on frames 1 and 2. Fixed by the handoff.** Three
+  bytes of dead stack, below the game's stack pointer, left over from however
+  the machine was started. Starting rs-pokegb from a SameBoy `$100` snapshot
+  instead of a hand-seeded `PG_DIV=...` start makes work RAM 9500/9500 from
+  frame 1.
+
+* **The channel-3 wave-RAM latch.** Stopping the wave channel by clearing NR30
+  while `wave_form_just_read` is set latches the byte at the address bus, which
+  at that moment holds NR30's own address -- wave RAM byte `0xA`, not `pc & 0xF`.
+  rs-pokegb only had the `countdown == 0` case, so channel 3's DAC read 13 where
+  SameBoy read 15 and everything downstream differed. APU events went from
+  685043 to 1532747 of 1532747.
+
+* **Mode-3 pixel timing.** rs-pokegb used to push pixel *x* at a fixed dot
   92 + *x*, with no fetcher penalties, so a video register written mid-line took
   effect a few pixels late. Two penalties account for every case the tapes
   reach: mode 3 starts by fetching a tile and discarding `SCX & 7` pixels of it,
   and the window taking over part-way along a line throws the background fetch
-  away and refills it. `walk.txt` went from 9499/9500 screens to **9500/9500**,
-  frame 2581 included. The `+1` on a non-zero `SCX & 7` is empirical, not
-  derived: it is what both tapes agree on, and forcing it to apply uniformly
-  costs three window frames on `walk.txt`.
-
-* **The channel-3 wave-RAM latch. FIXED.** Stopping the wave channel by
-  clearing NR30 while `wave_form_just_read` is set latches the byte at the
-  address bus, which at that moment holds NR30's own address -- wave RAM byte
-  `0xA`, not `pc & 0xF`. rs-pokegb only had the `countdown == 0` case, so
-  channel 3's DAC read 13 where SameBoy read 15 and everything downstream
-  differed. `walk.txt` now matches **1532747 of 1532747** APU events, up from
-  685043. SameBoy fires this path (`GB_sb_hit[3]`) exactly once in the tape.
-
-* **Work RAM at `$DFF3-$DFF5` on frames 1 and 2. Not a bug.** Three bytes of
-  dead stack, below the game's stack pointer, left over from however the machine
-  was started. Start rs-pokegb from a DMG `SB_HANDOFF` snapshot instead of the
-  `PG_DIV=...` seed and work RAM is 9500/9500 -- but then the APU drifts from
-  frame 312 instead, because a handoff carries IO but no APU internals. Each
-  start path misses different state; neither is an emulation defect.
-
-* **Three `S 0 0` events, 2 to 6 T-cycles late (out of 1.2 million).** Channel 1
-  being silenced by the sweep unit's overflow check. SameBoy resolves that check
-  once per `GB_apu_run` block and backdates the resulting edge by the block
-  length; rs-pokegb steps one APU tick at a time and resolves it on the tick it
-  actually falls on. Nine of the twelve sweep kills in the run land on a block
-  boundary and agree exactly; the other three are inside a 2- or 4-tick block.
+  away and refills it.
 
 ## Which DMG quirks Blue actually reaches
 
@@ -172,13 +230,20 @@ only the logging the comparison reads:
   clock the events are stamped against, plus the `S`/`W`/`Q`/`N` logs and the
   `GB_sb_hit[]` counters.
 * `Core/memory.c`: the `SB_LCD` log of every write that flips LCDC bit 7.
-* `Tester/main.c`: `SB_HASH` (the per-frame hashes), `SB_APU=<file>` (the event
-  log), `SB_LCD=<file>` (the LCD on/off log), `SB_SCRIPT2=<file>` (the input
-  tape), `SB_RENDER` (the tester disables rendering by default, which would make
-  every screen hash zero), `SB_ZERO_RAM`, `SB_APURESET` (zero the APU at `$100`,
-  since rs-pokegb never runs the boot ROM and so never hears the boot ding),
-  `SB_WAV`, `SB_HITS`, `SB_SAV=<file>` (start from a battery save) and
-  `SB_DUMP=<frames>` (print those screens as shade digits).
+* `Tester/main.c`: `SB_HASH` (the per-frame hashes), `SB_SAMPLE=<n>` (the same
+  hashes every n instructions), `SB_BLOCK=<file>` and `SB_BLOCK_AT=<pc>` (the
+  rolling instruction-lockstep hash), `SB_EXEC=<file>` and `SB_EXEC_BLOCK=<n>`
+  (full per-instruction records, gated to one block of that stream and its two
+  neighbours), `SB_HANDOFF=<file>` and `SB_HANDOFF_AT=<pc>` (dump the machine at
+  a PC so rs-pokegb can start from it), `SB_APU=<file>` (the event log),
+  `SB_LCD=<file>` (the LCD on/off log), `SB_SCRIPT2=<file>` (the input tape),
+  `SB_TAS=<file>` and `SB_TRACE=<file>` (the movie and its game-state trace),
+  `SB_RENDER` (the tester disables rendering by default, which would make every
+  screen hash zero), `SB_ZERO_RAM`, `SB_APURESET` (zero the APU at `$100`, since
+  rs-pokegb never runs the boot ROM and so never hears the boot ding),
+  `SB_NOBOUNCE` (turn off synthesised key-contact bounce), `SB_WAV`, `SB_HITS`,
+  `SB_SAV=<file>` (start from a battery save) and `SB_DUMP=<frames>` (print
+  those screens as shade digits).
 
 ```
 cd SameBoy && git apply /path/to/rs-pokegb/verify/sameboy.patch && make tester
