@@ -246,6 +246,11 @@ fn harness_step(gb: &mut Gb) {
         let oh = fnv(gb.io[0..160].iter().copied().chain([gb.io[322], gb.io[323]]));
         let rh = fnv([320usize, 322, 323, 327, 328, 329, 330, 331].into_iter().map(|i| gb.io[i]));
         let wh = fnv(gb.work_ram[0..8192].iter().copied());
+        if let Ok(w) = std::env::var("PG_WDUMP") {
+            if FRAME == w.parse::<i64>().unwrap() {
+                std::fs::write("wdump.bin", &gb.work_ram[0..8192]).unwrap();
+            }
+        }
         let ah = fnv(gb.io[272..320].iter().copied());
         writeln!(out, "P {} {:016x}", FRAME, ah).unwrap();
         writeln!(out, "T {} {:016x} O {:016x} R {:016x} W {:016x}", FRAME, th, oh, rh, wh).unwrap();
@@ -337,9 +342,10 @@ fn main() {
     // the movie was recorded on a machine that had already spent ~186 frames in
     // the boot ROM, and DIV -- which Pokemon's RNG reads live -- has been free
     // running the whole time.
+    // The halted dispatch cycle is CGB/AGB behaviour; the movie needs it, a DMG
+    // comparison must not have it.
+    gb.agb = std::env::var("PG_AGB").is_ok();
     if let Ok(p) = std::env::var("PG_HANDOFF") {
-        // A handoff snapshot only ever comes from SameBoy in AGB mode.
-        gb.agb = true;
         let text = std::fs::read_to_string(p).unwrap();
         let mut num = |k: &str| -> u64 {
             let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();

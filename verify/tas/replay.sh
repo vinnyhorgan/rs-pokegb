@@ -30,7 +30,7 @@ echo "== rs-pokegb"
 ( cd "$here" && SB_TAS=wr.txt SB_HANDOFF="$W/handoff.txt" SB_HANDOFF_AT=0x2024 \
     "$SB" --agb --boot "$BOOT" --length 12 "$ROM" >/dev/null 2>&1 )
 ln -sf "$ROM" "$W/pg/rom.gb"
-( cd "$W/pg" && PG_HANDOFF=../handoff.txt PG_TAS="$here/wr.txt" \
+( cd "$W/pg" && PG_AGB=1 PG_HANDOFF=../handoff.txt PG_TAS="$here/wr.txt" \
     PG_TRACE=pg.txt PG_HWFRAMES="$N" "$HARNESS" >/dev/null 2>&1 )
 python3 - "$W/gb.txt" "$W/pg/pg.txt" <<'PY'
 import sys
