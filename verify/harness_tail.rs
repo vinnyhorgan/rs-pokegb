@@ -42,6 +42,17 @@ static mut EXEC: Option<std::io::BufWriter<std::fs::File>> = None;
 static mut EXEC_FROM: i64 = 0;
 static mut EXEC_TO: i64 = -1;
 static mut HWLIMIT: i64 = 1 << 40;
+/* The same records, rolled into one hash per BLOCK_SIZE instructions.  A full
+   run of the movie is about 1.4 billion instructions, which is 80 GB as text
+   and 21000 lines as block hashes; find the first bad block, then re-run with
+   the full trace gated to it. */
+const BLOCK_SIZE: u64 = 65536;
+static mut BLOCK: Option<std::io::BufWriter<std::fs::File>> = None;
+static mut BLOCK_HASH: u64 = FNV0;
+static mut BLOCK_INDEX: u64 = 0;
+static mut BLOCK_CYCLES: u64 = 0;
+static mut BLOCK_COUNT: u64 = 0;
+static mut LAST_CYCLE: u64 = 0;
 
 // The APU is run lazily, so TICK alone lags the CPU by up to an instruction.
 fn now_cycles(gb: &Gb) -> u64 {
@@ -78,6 +89,21 @@ fn tas_trace(gb: &Gb, frame: i64) {
     }
 }
 
+fn harness_finish() -> ! {
+    unsafe {
+        if BLOCK_COUNT != 0 {
+            // the tail block, so a short run is not silently one block short
+            let f = BLOCK.as_mut().unwrap();
+            writeln!(f, "{} {} {:016x} {}", BLOCK_INDEX, BLOCK_COUNT, BLOCK_HASH, BLOCK_CYCLES).unwrap();
+        }
+        for f in [&mut BLOCK, &mut TRACE, &mut EXEC, &mut APULOG, &mut LCDLOG] {
+            if let Some(f) = f { f.flush().unwrap(); }
+        }
+        if let Some(f) = &mut OUT { f.flush().unwrap(); }
+    }
+    std::process::exit(0)
+}
+
 // A boundary ends the frame HWFRAME names -- log that one, then move to the
 // next and give it the movie's input, which is the order BizHawk uses.
 fn tas_boundary(gb: &mut Gb, at: u64) {
@@ -87,11 +113,7 @@ fn tas_boundary(gb: &mut Gb, at: u64) {
         HWFRAME += 1;
         tas_apply(gb, HWFRAME);
         if HWFRAME >= HWLIMIT {
-            if let Some(f) = &mut TRACE { f.flush().unwrap(); }
-            if let Some(f) = &mut OUT { f.flush().unwrap(); }
-            if let Some(f) = &mut APULOG { f.flush().unwrap(); }
-            if let Some(f) = &mut LCDLOG { f.flush().unwrap(); }
-            std::process::exit(0);
+            harness_finish();
         }
     }
 }
@@ -205,12 +227,31 @@ fn harness_lcdc(gb: &mut Gb, val: u8) {
     }
 }
 
-fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
-    let mut h: u64 = 1469598103934665603;
+const FNV0: u64 = 1469598103934665603;
+
+fn fnv_into(mut h: u64, bytes: impl Iterator<Item = u8>) -> u64 {
     for b in bytes {
         h = (h ^ b as u64).wrapping_mul(1099511628211);
     }
     h
+}
+
+fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
+    fnv_into(FNV0, bytes)
+}
+
+// A side-effect-free memory read: the trace needs the opcode about to run, and
+// going through mem8 for it would tick the clock it is trying to measure.
+fn peek(gb: &Gb, addr: u16) -> u8 {
+    let a = addr as usize;
+    match addr >> 13 {
+        0 | 1 => gb.rom[a],
+        2 | 3 => gb.rom[gb.rom1 + (a & 16383)],
+        4 => gb.video_ram[a & 8191],
+        5 => gb.extram[gb.extrambank + (a & 8191)],
+        7 if addr >= 65024 => gb.io[a & 511],
+        _ => gb.work_ram[a & 16383],
+    }
 }
 
 // The IO registers rs-pokegb actually models, as indices into gb.io (FF00 is
@@ -290,12 +331,50 @@ static mut SAMPLE_INDEX: i64 = 0;
 fn harness_step(gb: &mut Gb) {
     tas_clock(gb);
     unsafe {
-        if EXEC.is_some() && FRAME >= EXEC_FROM && (EXEC_TO < 0 || FRAME <= EXEC_TO) {
+        let want_exec = EXEC.is_some() && FRAME >= EXEC_FROM && (EXEC_TO < 0 || FRAME <= EXEC_TO);
+        if want_exec || BLOCK.is_some() {
             let dispatching = gb.ime && gb.io[IF] & gb.io[IE] & 1 != 0;
             if !gb.halt && !dispatching {
-                let c = now_cycles(gb);
-                let f = EXEC.as_mut().unwrap();
-                writeln!(f, "{} {:04x} {:04x}", c, gb.pc, gb.div()).unwrap();
+                // One record per executed instruction.  The cycle goes out as a
+                // delta, not an absolute: rs-pokegb has no boot ROM, so the two
+                // machines agree on how long everything takes but not on when
+                // the clock started.
+                let now = now_cycles(gb);
+                let d = (now - LAST_CYCLE) as u32;
+                LAST_CYCLE = now;
+                let op = peek(gb, gb.pc);
+                let ime = (gb.ime || gb.ei_delay) as u8;
+                let (af, bc, de, hl) = (
+                    u16::from_le_bytes([gb.reg8[6], gb.reg8[7]]),
+                    u16::from_le_bytes([gb.reg8[0], gb.reg8[1]]),
+                    u16::from_le_bytes([gb.reg8[2], gb.reg8[3]]),
+                    u16::from_le_bytes([gb.reg8[4], gb.reg8[5]]));
+                if want_exec {
+                    let f = EXEC.as_mut().unwrap();
+                    writeln!(f, "{} {:04x} {:02x} {:04x} {:04x} {:04x} {:04x} {:04x} {} {:04x}",
+                        d, gb.pc, op, af, bc, de, hl, gb.sp, ime, gb.div()).unwrap();
+                }
+                if BLOCK.is_some() {
+                    let mut rec = [0u8; 20];
+                    rec[0..4].copy_from_slice(&d.to_le_bytes());
+                    rec[4..6].copy_from_slice(&gb.pc.to_le_bytes());
+                    rec[6] = op;
+                    for (i, v) in [af, bc, de, hl, gb.sp].iter().enumerate() {
+                        rec[7 + i * 2..9 + i * 2].copy_from_slice(&v.to_le_bytes());
+                    }
+                    rec[17] = ime;
+                    rec[18..20].copy_from_slice(&gb.div().to_le_bytes());
+                    BLOCK_HASH = fnv_into(BLOCK_HASH, rec.into_iter());
+                    BLOCK_CYCLES += d as u64;
+                    BLOCK_COUNT += 1;
+                    if BLOCK_COUNT == BLOCK_SIZE {
+                        let f = BLOCK.as_mut().unwrap();
+                        writeln!(f, "{} {} {:016x} {}", BLOCK_INDEX, BLOCK_COUNT,
+                            BLOCK_HASH, BLOCK_CYCLES).unwrap();
+                        BLOCK_INDEX += 1;
+                        BLOCK_HASH = FNV0; BLOCK_COUNT = 0; BLOCK_CYCLES = 0;
+                    }
+                }
             }
         }
     }
@@ -384,10 +463,7 @@ fn harness_step(gb: &mut Gb) {
             }
         }
         if FRAME >= LIMIT {
-            out.flush().unwrap();
-            if let Some(f) = &mut APULOG { f.flush().unwrap(); }
-            if let Some(f) = &mut LCDLOG { f.flush().unwrap(); }
-            std::process::exit(0);
+            harness_finish();
         }
     }
 }
@@ -422,6 +498,9 @@ fn main() {
             EXEC = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
             if let Ok(v) = std::env::var("PG_EXEC_FROM") { EXEC_FROM = v.parse().unwrap(); }
             if let Ok(v) = std::env::var("PG_EXEC_TO") { EXEC_TO = v.parse().unwrap(); }
+        }
+        if let Ok(p) = std::env::var("PG_BLOCK") {
+            BLOCK = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
         }
         if let Ok(p) = std::env::var("PG_TRACE") {
             TRACE = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));

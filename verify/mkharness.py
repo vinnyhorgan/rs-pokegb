@@ -27,8 +27,8 @@ def sub(old, new):
 
 
 # hash the machine once per frame, at the top of Pokemon's v-blank handler
-sub('    fn step(&mut self) {\n        if self.ime',
-    '    fn step(&mut self) {\n        harness_step(self);\n        if self.ime')
+sub('    fn step(&mut self) {\n        let ime = self.ime;',
+    '    fn step(&mut self) {\n        harness_step(self);\n        let ime = self.ime;')
 
 # count 2 MHz APU ticks so every audio event can be stamped with one
 sub('''            self.apu.odd = !self.apu.odd;

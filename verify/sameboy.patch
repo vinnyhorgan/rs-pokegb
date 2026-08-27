@@ -257,7 +257,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..ebd30ce 100755
+index 3519687..86c7268 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -268,13 +268,21 @@ index 3519687..ebd30ce 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,8 +124,521 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,560 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
 +static long vblcount = 0;
 +/* Instruction-level trace, for finding the first cycle two emulators part. */
 +static FILE *execlog = NULL;
++/* The same records, rolled into one hash per BLOCK instructions.  A full run of
++   the movie is about 1.4 billion instructions, which is 80 GB as text and 21000
++   lines as block hashes; find the first bad block, then re-run with the full
++   trace gated to it. */
++#define BLOCK 65536
++static FILE *blocklog = NULL;
++static uint64_t block_hash = 1469598103934665603ull, block_index = 0, block_cycles = 0, last_cycle = 0;
++static int block_count = 0;
 +static long exec_from = 0, exec_to = -1;
 +static long hwframe = 0;
 +extern uint64_t GB_sb_apu_tick;
@@ -437,9 +445,40 @@ index 3519687..ebd30ce 100755
 +        sample_count = 0;
 +        sb_wide(gb, "Y", ++sample_index, a, 0);
 +    }
-+    if (execlog && vblcount >= exec_from && (exec_to < 0 || vblcount <= exec_to))
-+        fprintf(execlog, "%llu %04x %02x %04x\n",
-+                (unsigned long long)(GB_sb_apu_tick * 2), a, op, gb->div_counter);
++    if (blocklog || (execlog && vblcount >= exec_from && (exec_to < 0 || vblcount <= exec_to))) {
++        /* One record per executed instruction.  The cycle goes out as a delta,
++           not an absolute: rs-pokegb has no boot ROM, so the two machines agree
++           on how long everything takes but not on when the clock started. */
++        uint64_t now = GB_sb_apu_tick * 2;
++        uint32_t d = (uint32_t)(now - last_cycle);
++        last_cycle = now;
++        uint8_t rec[20];
++        rec[0] = d; rec[1] = d >> 8; rec[2] = d >> 16; rec[3] = d >> 24;
++        rec[4] = a; rec[5] = a >> 8; rec[6] = op;
++        for (int i = 0; i < 5; i++) {
++            rec[7 + i * 2] = gb->registers[i];
++            rec[8 + i * 2] = gb->registers[i] >> 8;
++        }
++        rec[17] = gb->ime;
++        rec[18] = gb->div_counter; rec[19] = gb->div_counter >> 8;
++        if (execlog && vblcount >= exec_from && (exec_to < 0 || vblcount <= exec_to))
++            fprintf(execlog, "%u %04x %02x %04x %04x %04x %04x %04x %d %04x\n",
++                    d, a, op, gb->registers[GB_REGISTER_AF],
++                    gb->registers[GB_REGISTER_BC], gb->registers[GB_REGISTER_DE],
++                    gb->registers[GB_REGISTER_HL], gb->registers[GB_REGISTER_SP],
++                    (int)gb->ime, gb->div_counter);
++        if (blocklog) {
++            block_hash = fnv(block_hash, rec, sizeof rec);
++            block_cycles += d;
++            if (++block_count == BLOCK) {
++                fprintf(blocklog, "%llu %d %016llx %llu\n",
++                        (unsigned long long)block_index++, block_count,
++                        (unsigned long long)block_hash,
++                        (unsigned long long)block_cycles);
++                block_hash = FNV0; block_count = 0; block_cycles = 0;
++            }
++        }
++    }
 +    if (a != 0x2024) return;
 +    vblcount++;
 +    trace_step(gb, vblcount);
@@ -790,7 +829,7 @@ index 3519687..ebd30ce 100755
      /* Detect common crashes and stop the test early */
      if (frames < test_length - 1) {
          if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
-@@ -291,7 +805,7 @@ int main(int argc, char **argv)
+@@ -291,7 +844,7 @@ int main(int argc, char **argv)
      fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
  
      if (argc == 1) {
@@ -799,7 +838,7 @@ index 3519687..ebd30ce 100755
  #ifndef _WIN32
                          " [--jobs number of tests to run simultaneously]"
  #endif
-@@ -306,6 +820,7 @@ int main(int argc, char **argv)
+@@ -306,6 +859,7 @@ int main(int argc, char **argv)
  
      bool dmg = false;
      bool sgb = false;
@@ -807,7 +846,7 @@ index 3519687..ebd30ce 100755
      bool sav = false;
      const char *boot_rom_path = NULL;
      
-@@ -326,6 +841,14 @@ int main(int argc, char **argv)
+@@ -326,6 +880,14 @@ int main(int argc, char **argv)
              continue;
          }
          
@@ -822,7 +861,7 @@ index 3519687..ebd30ce 100755
          if (strcmp(argv[i], "--cgb") == 0) {
              fprintf(stderr, "Using CGB mode\n");
              dmg = false;
-@@ -417,6 +940,13 @@ int main(int argc, char **argv)
+@@ -417,6 +979,13 @@ int main(int argc, char **argv)
                  exit(1);
              }
          }
@@ -836,7 +875,7 @@ index 3519687..ebd30ce 100755
          else {
              GB_init(&gb, GB_MODEL_CGB_E);
              if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
-@@ -426,8 +956,22 @@ int main(int argc, char **argv)
+@@ -426,8 +995,23 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -852,6 +891,7 @@ index 3519687..ebd30ce 100755
 +              const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
 +        { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }
 +        { const char *w = getenv("SB_SAMPLE"); if (w) sample_every = atol(w); }
++        { const char *w = getenv("SB_BLOCK"); if (w) blocklog = fopen(w, "w"); }
 +        { const char *w = getenv("SB_EXEC"); if (w) { execlog = fopen(w, "w");
 +              const char *a = getenv("SB_EXEC_FROM"); if (a) exec_from = atol(a);
 +              const char *b = getenv("SB_EXEC_TO"); if (b) exec_to = atol(b); } }
@@ -859,7 +899,7 @@ index 3519687..ebd30ce 100755
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +982,7 @@ int main(int argc, char **argv)
+@@ -438,6 +1022,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -867,7 +907,7 @@ index 3519687..ebd30ce 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,11 +1043,13 @@ int main(int argc, char **argv)
+@@ -498,11 +1083,13 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -882,11 +922,19 @@ index 3519687..ebd30ce 100755
              if (cycles >= 139810) { /* Approximately 1/60 a second. Intentionally not the actual length of a frame. */
                  handle_buttons(&gb);
                  cycles -= 139810;
-@@ -532,6 +1079,11 @@ int main(int argc, char **argv)
+@@ -532,6 +1119,19 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
 +    if (execlog) { fflush(execlog); fclose(execlog); execlog = NULL; }
++    if (blocklog) {
++        /* the tail block, so a short run is not silently one block short */
++        if (block_count) fprintf(blocklog, "%llu %d %016llx %llu\n",
++                                 (unsigned long long)block_index++, block_count,
++                                 (unsigned long long)block_hash,
++                                 (unsigned long long)block_cycles);
++        fflush(blocklog); fclose(blocklog); blocklog = NULL;
++    }
 +    if (tas) fprintf(stderr, "frames ended by the 35112-tick cap: %ld\n", cap_frames);
 +    if (getenv("SB_HITS")) {
 +        for (unsigned i = 0; i < 16; i++) fprintf(stderr, "HIT %u %llu\n", i, (unsigned long long)GB_sb_hit[i]);
