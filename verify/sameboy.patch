@@ -257,7 +257,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..fdc4e05 100755
+index 3519687..e7a75f5 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -268,11 +268,14 @@ index 3519687..fdc4e05 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,8 +124,403 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,409 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
 +static long vblcount = 0;
++/* Instruction-level trace, for finding the first cycle two emulators part. */
++static FILE *execlog = NULL;
++static long exec_from = 0, exec_to = -1;
 +static long hwframe = 0;
 +extern uint64_t GB_sb_apu_tick;
 +static void trace_step(GB_gameboy_t *gb, long gameframe);
@@ -331,6 +334,9 @@ index 3519687..fdc4e05 100755
 +static void exec_cb(GB_gameboy_t *gb, uint16_t a, uint8_t op)
 +{
 +    sb_apu_reset(gb, a);
++    if (execlog && vblcount >= exec_from && (exec_to < 0 || vblcount <= exec_to))
++        fprintf(execlog, "%llu %04x %02x %04x\n",
++                (unsigned long long)(GB_sb_apu_tick * 2), a, op, gb->div_counter);
 +    if (a != 0x2024) return;
 +    vblcount++;
 +    trace_step(gb, vblcount);
@@ -672,7 +678,7 @@ index 3519687..fdc4e05 100755
      /* Detect common crashes and stop the test early */
      if (frames < test_length - 1) {
          if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
-@@ -291,7 +687,7 @@ int main(int argc, char **argv)
+@@ -291,7 +693,7 @@ int main(int argc, char **argv)
      fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
  
      if (argc == 1) {
@@ -681,7 +687,7 @@ index 3519687..fdc4e05 100755
  #ifndef _WIN32
                          " [--jobs number of tests to run simultaneously]"
  #endif
-@@ -306,6 +702,7 @@ int main(int argc, char **argv)
+@@ -306,6 +708,7 @@ int main(int argc, char **argv)
  
      bool dmg = false;
      bool sgb = false;
@@ -689,7 +695,7 @@ index 3519687..fdc4e05 100755
      bool sav = false;
      const char *boot_rom_path = NULL;
      
-@@ -326,6 +723,14 @@ int main(int argc, char **argv)
+@@ -326,6 +729,14 @@ int main(int argc, char **argv)
              continue;
          }
          
@@ -704,7 +710,7 @@ index 3519687..fdc4e05 100755
          if (strcmp(argv[i], "--cgb") == 0) {
              fprintf(stderr, "Using CGB mode\n");
              dmg = false;
-@@ -417,6 +822,13 @@ int main(int argc, char **argv)
+@@ -417,6 +828,13 @@ int main(int argc, char **argv)
                  exit(1);
              }
          }
@@ -718,7 +724,7 @@ index 3519687..fdc4e05 100755
          else {
              GB_init(&gb, GB_MODEL_CGB_E);
              if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
-@@ -426,8 +838,18 @@ int main(int argc, char **argv)
+@@ -426,8 +844,21 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -733,11 +739,14 @@ index 3519687..fdc4e05 100755
 +        { const char *w = getenv("SB_TEXT"); if (w) { textlog = strcmp(w, "-") ? fopen(w, "w") : stdout;
 +              const char *n = getenv("SB_TEXT_EVERY"); if (n) text_every = atol(n); } }
 +        { const char *w = getenv("SB_PACE"); if (w) pacelog = fopen(w, "w"); }
++        { const char *w = getenv("SB_EXEC"); if (w) { execlog = fopen(w, "w");
++              const char *a = getenv("SB_EXEC_FROM"); if (a) exec_from = atol(a);
++              const char *b = getenv("SB_EXEC_TO"); if (b) exec_to = atol(b); } }
 +        tas_init(&gb);
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +860,7 @@ int main(int argc, char **argv)
+@@ -438,6 +869,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -745,7 +754,7 @@ index 3519687..fdc4e05 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,11 +921,13 @@ int main(int argc, char **argv)
+@@ -498,11 +930,13 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -760,10 +769,11 @@ index 3519687..fdc4e05 100755
              if (cycles >= 139810) { /* Approximately 1/60 a second. Intentionally not the actual length of a frame. */
                  handle_buttons(&gb);
                  cycles -= 139810;
-@@ -532,6 +957,10 @@ int main(int argc, char **argv)
+@@ -532,6 +966,11 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
++    if (execlog) { fflush(execlog); fclose(execlog); execlog = NULL; }
 +    if (tas) fprintf(stderr, "frames ended by the 35112-tick cap: %ld\n", cap_frames);
 +    if (getenv("SB_HITS")) {
 +        for (unsigned i = 0; i < 16; i++) fprintf(stderr, "HIT %u %llu\n", i, (unsigned long long)GB_sb_hit[i]);
