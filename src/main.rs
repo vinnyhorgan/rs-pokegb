@@ -73,6 +73,13 @@ struct Gb {
     // once, so the movie's AGB run never sees it.
     joyp_delay: u8,
     joyp_switch: u8,
+    // OAM DMA copies one byte per machine cycle rather than all 160 at once, so
+    // for the 161 cycles it runs the sprite table is half old and half new --
+    // which is why the routine that starts it is copied into HRAM and spins
+    // there until it is done.
+    dma_dest: u8,
+    dma_src: u16,
+    dma_acc: u8,
     window_on: bool,
     window_x: u8,
     window_line: u8,
@@ -111,6 +118,9 @@ impl Gb {
             stall: 0,
             joyp_delay: 0,
             joyp_switch: 0,
+            dma_dest: 0xA1,
+            dma_src: 0,
+            dma_acc: 0,
             window_on: false,
             window_x: 0,
             window_line: 255,
@@ -145,6 +155,20 @@ impl Gb {
     // 1 through v-blank, then 2 while OAM is scanned, 3 until the last pixel of
     // the line leaves the fetcher, 0 for the rest of it.  Pokemon polls this for
     // H-blank in the wavy screen effect.
+    // A read with no side effects at all -- no clock, no PPU catch-up.  OAM DMA
+    // reads this way because it runs beside the CPU rather than through it.
+    fn peek(&self, addr: u16) -> u8 {
+        let a = addr as usize;
+        match addr >> 13 {
+            0 | 1 => self.rom[a],
+            2 | 3 => self.rom[self.rom1 + (a & 16383)],
+            4 => self.video_ram[a & 8191],
+            5 => self.extram[self.extrambank + (a & 8191)],
+            7 if addr >= 65024 => self.io[a & 511],
+            _ => self.work_ram[a & 16383],
+        }
+    }
+
     fn stat_mode(&self) -> u8 {
         if self.io[LY] > 143 {
             1
@@ -291,12 +315,10 @@ impl Gb {
 
                 if write {
                     if addr == 65350 {
-                        // OAM DMA runs in parallel, so it costs the CPU nothing
-                        for y in (0..160u16).rev() {
-                            let v = self.mem8((val as u16) << 8 | y, 0, false);
-                            self.io[y as usize] = v;
-                            self.cycles = self.cycles.wrapping_sub(4);
-                        }
+                        // One idle cycle, then a byte a cycle; 0xA1 means done.
+                        self.dma_dest = 0xFF;
+                        self.dma_src = (val as u16) << 8;
+                        self.dma_acc = 0;
                     }
                     if addr == 65344 && val & 128 != 0 && self.io[LCDC] & 128 == 0 {
                         // Switching the LCD back on: the panel stays blank for the
@@ -545,6 +567,19 @@ impl Gb {
                 // frame would be, so the window keeps its pace with the LCD off.
                 if self.since_present >= 70224 {
                     self.present();
+                }
+            }
+            if self.dma_dest != 0xA1 {
+                self.dma_acc += 1;
+                if self.dma_acc == 4 {
+                    self.dma_acc = 0;
+                    if self.dma_dest >= 0xA0 {
+                        self.dma_dest = self.dma_dest.wrapping_add(1);
+                    } else {
+                        self.io[self.dma_dest as usize] = self.peek(self.dma_src);
+                        self.dma_dest += 1;
+                        self.dma_src = self.dma_src.wrapping_add(1);
+                    }
                 }
             }
             if self.joyp_delay != 0 {

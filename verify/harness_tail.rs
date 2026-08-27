@@ -249,19 +249,6 @@ fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
     fnv_into(FNV0, bytes)
 }
 
-// A side-effect-free memory read: the trace needs the opcode about to run, and
-// going through mem8 for it would tick the clock it is trying to measure.
-fn peek(gb: &Gb, addr: u16) -> u8 {
-    let a = addr as usize;
-    match addr >> 13 {
-        0 | 1 => gb.rom[a],
-        2 | 3 => gb.rom[gb.rom1 + (a & 16383)],
-        4 => gb.video_ram[a & 8191],
-        5 => gb.extram[gb.extrambank + (a & 8191)],
-        7 if addr >= 65024 => gb.io[a & 511],
-        _ => gb.work_ram[a & 16383],
-    }
-}
 
 // The IO registers rs-pokegb actually models, as indices into gb.io (FF00 is
 // 256).  LY and STAT are deliberately not here: both emulators evaluate the PPU
@@ -359,7 +346,7 @@ fn harness_step(gb: &mut Gb) {
                 let now = now_cycles(gb);
                 let d = (now - LAST_CYCLE) as u32;
                 LAST_CYCLE = now;
-                let op = peek(gb, gb.pc);
+                let op = gb.peek(gb.pc);
                 let ime = (gb.ime || gb.ei_delay) as u8;
                 let (af, bc, de, hl) = (
                     u16::from_le_bytes([gb.reg8[6], gb.reg8[7]]),
