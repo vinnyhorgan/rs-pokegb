@@ -49,6 +49,10 @@ struct Gb {
     blank_frame: bool,
     since_present: u32,
     ppu_dot: u16,
+    // Mode 3 begins by fetching a whole tile and discarding SCX & 7 pixels of it,
+    // so every pixel on the line leaves the fetcher that many dots late.  It only
+    // shows when a video register is written mid-line.
+    mode3_delay: u16,
     window_on: bool,
     window_x: u8,
     window_line: u8,
@@ -81,6 +85,7 @@ impl Gb {
             blank_frame: false,
             since_present: 0,
             ppu_dot: 0,
+            mode3_delay: 0,
             window_on: false,
             window_x: 0,
             window_line: 255,
@@ -332,8 +337,12 @@ impl Gb {
                 // during h-blank, which moves the line after the one being drawn.
                 self.ppu_dot += 1;
                 let ly = self.io[LY];
-                if self.ppu_dot >= 92 && self.ppu_dot < 252 && ly < 144 {
-                    let x = (self.ppu_dot - 92) as u8;
+                if self.ppu_dot == 80 {
+                    self.mode3_delay = (self.io[323] & 7) as u16;
+                }
+                let first = 92 + self.mode3_delay;
+                if self.ppu_dot >= first && self.ppu_dot < first + 160 && ly < 144 {
+                    let x = (self.ppu_dot - first) as u8;
                     let lcdc = self.io[LCDC];
                     let (scy, scx, wy, wx) = (self.io[322], self.io[323], self.io[330], self.io[331]);
 
