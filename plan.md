@@ -447,8 +447,19 @@ Core/apu.c            // Todo: I assume this happens on pre-CGB models; test thi
 ```
 
 That last `sm83_cpu.c` TODO is in the exact path where the AGB halted-dispatch
-bug lived. §5.2 makes this explicit: at least one item on this list is
-*deliberately* copying a reference artifact.
+bug lived.
+
+The reverse is also true, and it is the one place this project refused the
+goal as stated. SameBoy is *knowingly* not cycle-exact in two spots —
+`mode3_batching_length`, whose own comment says the 300 dots are "a bit more
+than the maximum", and the sweep unit's per-block overflow check. §5.2 was
+written to reproduce the second one and that was the wrong call: copying it
+would have mimicked the shape of a reference's lazy evaluation rather than any
+hardware behaviour, and made rs-pokegb strictly *less* precise about when
+channel 1 goes quiet. Both are named by the comparison scripts instead. So on
+those two measurements, granting everything else, rs-pokegb is the more accurate
+of the two emulators — and the report reads 1195 and 2 short of perfect because
+of it. Do not close that gap.
 
 If the goal is later restated as "match hardware", the additional work is a
 different project: Blargg and mooneye-gb test ROMs (most of which rs-pokegb
