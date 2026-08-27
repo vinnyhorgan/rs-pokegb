@@ -20,19 +20,25 @@ to be checked rather than believed. Two comparisons, both against SameBoy.
 Oak's cutscene, into his lab):
 
 ```
-F screen       9500/9500 frames identical
-T vram         9500/9500 frames identical
-O oam          9500/9500 frames identical
-R video regs   9500/9500 frames identical
-W wram         9498/9500 frames identical   (frames 1-2: dead stack below SP)
-P apu regs     9500/9500 frames identical
+34734080 instructions in lockstep: same cycle, PC, opcode, AF BC DE HL SP, IME, DIV
+
+screen, VRAM, OAM, video regs, work RAM, APU regs, HRAM, IO, LY/STAT, IE,
+CPU, SRAM, MBC                 9500/9500 frames identical, all of them
+the same thirteen, sampled every 5000 instructions instead   6922/6922
 
 1532747 of the 1532747 overlapping APU events are identical in kind, channel and value
-1532744 of those land on the same 2 MHz APU tick
+1532745 of those land on the same 2 MHz APU tick
 20 of the 20 LCD on/off transitions land on the same tick
 
-rendered audio: gain ratio 0.9991, waveform correlation 0.9901 over 38.6 s
+rendered audio: gain ratio 0.9991, waveform correlation 0.9956 over 38.6 s
 ```
+
+Two measurements are not identical, and both are places where SameBoy itself
+stops being cycle-exact: it renders a scanline that has objects or a window on
+it in one step and then reports mode 3 for a flat 300 dots (1315 of the 6922
+STAT samples), and it resolves the sweep unit's overflow check once per APU
+block and stamps the mute it causes at the block's first cycle (2 of 1.53M
+events). `verify/README.md` has both in full.
 
 **MrWint's world-record TAS, all 317695 frames of it**, replayed on real AGB
 firmware from a SameBoy handoff -- the whole game, eight badges, Hall of Fame:
