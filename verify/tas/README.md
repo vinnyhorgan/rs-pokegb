@@ -187,5 +187,22 @@ because it is genuinely model-specific: running it unconditionally takes the DMG
 lockstep on `walk.txt` from 9498/9500 work-RAM frames down to 1397/9500. With
 the flag off, DMG is unchanged.
 
-Still open on DMG, and unrelated to the movie: the frame-2581 window pixel and
-the channel-3 wave-RAM DAC read, both in `../README.md`.
+### The other thing that was wrong
+
+It died at frame 3,714 a second time, for a completely different reason, and
+looked exactly the same. `SB_HANDOFF` stamps the snapshot with
+`cycles_since_vblank_callback % 456` -- dots since SameBoy's v-blank callback,
+not dots into the scanline. rs-pokegb's own dot counter used to start seven dots
+before SameBoy's line boundary and now starts on it, which moves where that
+number lands by five. Loading it unconverted leaves the PPU five dots out of
+phase for the whole run: LY moves five dots late, the joypad read in the v-blank
+handler falls on the wrong side of a frame boundary once in four thousand
+frames, and the movie wanders off from there. The loader converts it now:
+
+    gb.ppu_dot = (dot + VBLANK_DOT - 1) % 456 + 1;
+
+Two different faults, one frame number. If the movie desyncs at 3,714, check
+`PG_AGB=1` first and the dot conversion second.
+
+Still open on DMG, and unrelated to the movie: nothing -- `verify/run.sh` passes.
+
