@@ -459,18 +459,21 @@ capture from a real AGB.
 
 ## 8. Order of work
 
-| phase | why here | risk |
-|---|---|---|
-| ~~§2 instrument~~ | **done** — surfaced five real defects and one stale handoff field | low |
-| ~~§5.2 APU quantisation~~ | **done** — one half fixed by the EI delay, the other named rather than copied | low |
-| §5.1 three WRAM frames | one hour, may be free | low |
-| §3.1 complete handoff | closes E/F, and §4 needs full PPU state carried anyway | low |
-| §4 pixel FIFO | the long pole; do it with the instrument in place | **high** |
-| §3.2 boot from `$100` | re-evaluate after §4 | medium |
-| §6 lock it in | | low |
+| phase | outcome |
+|---|---|
+| ~~§2 instrument~~ | **done** — surfaced five real defects and one stale handoff field |
+| ~~§5.2 APU quantisation~~ | **done** — one half fixed by the EI delay, the other named rather than copied |
+| ~~§5.1 three WRAM frames~~ | **done** — free, as suspected; they were a PPU symptom |
+| ~~§3.1 complete handoff~~ | **done** — closed E and F |
+| ~~§4 pixel FIFO~~ | **done** — the long pole, and it was the right call. Penalties bolted onto a per-pixel loop reached 314 frames and stopped; the fetcher reached 29 and WX closed the rest |
+| ~~§6 lock it in~~ | **done** — `run.sh` diffs its own summary against `expected.txt`; `replay.sh` and `deep.sh` exit non-zero |
+| §3.2 boot from `$100` | **the only phase left.** Worth 12 frames (item G) and nothing else. Re-evaluate whether it is worth doing at all |
 
-**Rough effort:** §2 one to two days · §3.1 one day · §4 one to two weeks ·
-§5 one to two days · §6 one day plus compute.
+**What it actually cost:** the instrument two days, the handoff one, the fetcher
+about a week, and the last 29 frames an afternoon once `PXLOG` existed. The
+ordering held: every phase after §2 was cheaper because §2 came first, and §4
+would not have been possible without it — the fault it fixed is invisible to a
+frame hash and unmistakable in a dot trace.
 
 ---
 
