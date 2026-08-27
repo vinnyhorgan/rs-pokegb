@@ -257,7 +257,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..e7a75f5 100755
+index 3519687..12d4e32 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -268,7 +268,7 @@ index 3519687..e7a75f5 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,8 +124,409 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,434 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
@@ -329,6 +329,24 @@ index 3519687..e7a75f5 100755
 +    }
 +}
 +
++/* On AGB the game runs in CGB DMG-compatibility mode, so the boot ROM installs a
++   colourised palette and a pixel's brightness no longer tells you which of the
++   four DMG shades it is.  Recover the index by matching the pixel against the
++   palette it was drawn from; fall back to brightness if it matches neither. */
++static int sb_shade(GB_gameboy_t *gb, uint32_t px)
++{
++    if (GB_is_cgb(gb)) {
++        for (unsigned i = 0; i < 4; i++)
++            if (gb->background_palettes_rgb[i] == px) return i;
++        for (unsigned i = 0; i < 8; i++)
++            if (gb->object_palettes_rgb[i] == px) return i & 3;
++    }
++    int r = (px >> 24) & 255, g = (px >> 16) & 255, b = (px >> 8) & 255;
++    if (r > 200 && g > 200 && b > 200) return 0;
++    if (r < 60 && g < 60 && b < 60) return 3;
++    return (r + g + b) > 330 ? 1 : 2;
++}
++
 +/* Both emulators sample the machine at the top of Pokemon's v-blank handler,
 +   which is a point they reach on the same instruction. */
 +static void exec_cb(GB_gameboy_t *gb, uint16_t a, uint8_t op)
@@ -342,18 +360,25 @@ index 3519687..e7a75f5 100755
 +    trace_step(gb, vblcount);
 +    text_step(gb, vblcount);
 +
++    { const char *w = getenv("SB_SDUMP");
++      long lo = w ? atol(w) : -1;
++      const char *w2 = getenv("SB_SDUMP_TO"); long hi = w2 ? atol(w2) : lo;
++      if (w && vblcount >= lo && vblcount <= hi) {
++          char nm[64]; snprintf(nm, sizeof nm, "sdump_%ld.bin", vblcount);
++          FILE *d = fopen(nm, "wb");
++          for (int i = 0; i < 160 * 144; i++) fputc(sb_shade(gb, bitmap[i]), d);
++          fclose(d); } }
 +    if (getenv("SB_HASH")) {
 +        uint64_t h = FNV0;
 +        for (int i = 0; i < 160 * 144; i++) {
-+            uint32_t px = bitmap[i];
-+            int r = (px >> 24) & 255, g = (px >> 16) & 255, b = (px >> 8) & 255, sh;
-+            if (r > 200 && g > 200 && b > 200) sh = 0;
-+            else if (r < 60 && g < 60 && b < 60) sh = 3;
-+            else sh = (r + g + b) > 330 ? 1 : 2;
++            int sh = sb_shade(gb, bitmap[i]);
 +            h = (h ^ (uint8_t)sh) * 1099511628211ull;
 +        }
 +        uint64_t th = fnv(FNV0, gb->vram, 0x2000);
 +        uint64_t wh = fnv(FNV0, gb->ram, 0x2000);
++        { const char *w = getenv("SB_WDUMP");
++          if (w && vblcount == atol(w)) {
++              FILE *d = fopen("wdump.bin", "wb"); fwrite(gb->ram, 1, 0x2000, d); fclose(d); } }
 +        uint64_t oh = fnv(FNV0, gb->oam, 160);
 +        oh = fnv(oh, &gb->io_registers[GB_IO_SCY], 1);
 +        oh = fnv(oh, &gb->io_registers[GB_IO_SCX], 1);
@@ -678,7 +703,7 @@ index 3519687..e7a75f5 100755
      /* Detect common crashes and stop the test early */
      if (frames < test_length - 1) {
          if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
-@@ -291,7 +693,7 @@ int main(int argc, char **argv)
+@@ -291,7 +718,7 @@ int main(int argc, char **argv)
      fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
  
      if (argc == 1) {
@@ -687,7 +712,7 @@ index 3519687..e7a75f5 100755
  #ifndef _WIN32
                          " [--jobs number of tests to run simultaneously]"
  #endif
-@@ -306,6 +708,7 @@ int main(int argc, char **argv)
+@@ -306,6 +733,7 @@ int main(int argc, char **argv)
  
      bool dmg = false;
      bool sgb = false;
@@ -695,7 +720,7 @@ index 3519687..e7a75f5 100755
      bool sav = false;
      const char *boot_rom_path = NULL;
      
-@@ -326,6 +729,14 @@ int main(int argc, char **argv)
+@@ -326,6 +754,14 @@ int main(int argc, char **argv)
              continue;
          }
          
@@ -710,7 +735,7 @@ index 3519687..e7a75f5 100755
          if (strcmp(argv[i], "--cgb") == 0) {
              fprintf(stderr, "Using CGB mode\n");
              dmg = false;
-@@ -417,6 +828,13 @@ int main(int argc, char **argv)
+@@ -417,6 +853,13 @@ int main(int argc, char **argv)
                  exit(1);
              }
          }
@@ -724,7 +749,7 @@ index 3519687..e7a75f5 100755
          else {
              GB_init(&gb, GB_MODEL_CGB_E);
              if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
-@@ -426,8 +844,21 @@ int main(int argc, char **argv)
+@@ -426,8 +869,21 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -746,7 +771,7 @@ index 3519687..e7a75f5 100755
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +869,7 @@ int main(int argc, char **argv)
+@@ -438,6 +894,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -754,7 +779,7 @@ index 3519687..e7a75f5 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,11 +930,13 @@ int main(int argc, char **argv)
+@@ -498,11 +955,13 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -769,7 +794,7 @@ index 3519687..e7a75f5 100755
              if (cycles >= 139810) { /* Approximately 1/60 a second. Intentionally not the actual length of a frame. */
                  handle_buttons(&gb);
                  cycles -= 139810;
-@@ -532,6 +966,11 @@ int main(int argc, char **argv)
+@@ -532,6 +991,11 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
