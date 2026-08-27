@@ -40,11 +40,11 @@ rs-pokegb and neither should be "fixed" by copying it:
   because SameBoy applies a whole `GB_apu_run` block of sweep at once and stamps
   the edge with the block's first cycle.
 
-**AGB — the MrWint movie, 317695 frames, from a `$2024` handoff**
+**AGB — the MrWint movie, 317695 frames, from a `$100` handoff**
 
 | stream | result |
 |---|---|
-| game state vs gambatte | frames 204–317694, 0 mismatches |
+| game state vs gambatte | frames 198–317694, 0 mismatches |
 | VRAM, OAM, video regs, work RAM | 314721/314721 frames each |
 | APU regs, HRAM, IO, LY/STAT, IE, CPU, SRAM, MBC | 314721/314721 frames each |
 | screen | 314407/314721 — 314 frames short, item A |
@@ -57,7 +57,7 @@ thirteenth is the screen.
 | # | item | count | cause |
 |---|---|---|---|
 | A | TAS screen frames | 314 | two classes, both named in §4: one pixel at a mid-line boundary, and a band of stale lines |
-| G | run starts at frame 204 | — | no boot ROM; CGB LCD-enable transient unreproducible |
+| G | run starts at frame 198 | 12 | no boot ROM; the CGB LCD-enable transient of frames 186–197 is not reproduced, and heals by 198 |
 
 **Closed:**
 
@@ -223,16 +223,22 @@ The handoff exists because rs-pokegb has no boot ROM and cannot reproduce the
 CGB LCD-enable transient the game's first `DisableLCD` measures. Two routes:
 
 - **(a) Snapshot at `$100`** with the state from §3.1 complete enough that the
-  transient is carried rather than recomputed. Cheaper. Gets frames 3–203 into
-  the comparison but still is not power-on.
-- **(b) Teach rs-pokegb to run the AGB boot ROM.** This is the honest route to
-  "frame 0" and it drags in CGB-mode behaviour rs-pokegb deliberately does not
-  have. Large. Do it only if (a) cannot close the gap.
+  transient is carried rather than recomputed. **Done.** Once the snapshot
+  carried the APU's internals, the cartridge banks and the panel, the `$100`
+  handoff replays the whole movie: 317509 frames compared against gambatte,
+  0 mismatches, first=198 last=317694, and every column of the deep comparison
+  identical to what the `$2024` handoff gave. `replay.sh` uses it now.
+- **(b) Teach rs-pokegb to run the AGB boot ROM.** The only route to frame 0,
+  and it drags in CGB-mode behaviour rs-pokegb deliberately does not have.
+  Large, and worth 186 frames of a 317695-frame movie. Not done, and not
+  obviously worth doing.
 
-Start with (a). Re-evaluate after §4, because the fetcher work may make the
-transient reproducible anyway.
+**What is left of G:** frames 186–197. rs-pokegb starts at 186, where SameBoy
+hands over, and does not match gambatte until 198 because it cannot reproduce
+the CGB LCD-enable transient the game's first `DisableLCD` measures. Twelve
+frames, and it heals on its own.
 
-**Deliverable:** D, E, F closed; G reduced to a documented, quantified gap.
+**Deliverable:** D, E, F closed; G reduced to a documented, quantified gap. Done.
 
 ---
 
