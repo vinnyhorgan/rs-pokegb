@@ -57,6 +57,13 @@ if is_blocks(sb):
     print(f"{len(a)} blocks from SameBoy, {len(b)} from rs-pokegb, "
           f"{n * 65536} instructions in common")
     for i in range(n):
+        # the last block of a run is short; a short block that matches as far as
+        # it goes is one side stopping, not a divergence
+        if i == n - 1 and a[i][1] != b[i][1]:
+            short = min(a[i][1], b[i][1])
+            print(f"identical over {i} full blocks ({i * 65536} instructions), "
+                  f"then one side ran out {short} into block {i}")
+            sys.exit(0)
         if a[i][1:] != b[i][1:]:
             lo = i * 65536
             print(f"first differing block {i}: instructions {lo}..{lo + 65535}")

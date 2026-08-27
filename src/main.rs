@@ -142,6 +142,21 @@ impl Gb {
     // pressed, or a line becoming selected over a key already held -- raises the
     // joypad interrupt.  Pokemon never enables it, but SameBoy still sets the
     // flag, so IF only matches if this does too.
+    // 1 through v-blank, then 2 while OAM is scanned, 3 until the last pixel of
+    // the line leaves the fetcher, 0 for the rest of it.  Pokemon polls this for
+    // H-blank in the wavy screen effect.
+    fn stat_mode(&self) -> u8 {
+        if self.io[LY] > 143 {
+            1
+        } else if self.ppu_dot < SCX_LATCH {
+            2
+        } else if self.px < 160 {
+            3
+        } else {
+            0
+        }
+    }
+
     fn update_joyp(&mut self) {
         let prev = self.io[256] & 15;
         let k = self.keys.map(|k| k as u8);
@@ -333,14 +348,7 @@ impl Gb {
                     return self.io[256];
                 }
                 if addr == 65345 {
-                    // STAT mode: Pokemon polls for H-blank (0) in the wavy screen effect
-                    return if self.io[LY] > 143 {
-                        1
-                    } else if self.ppu_dot < 252 {
-                        3
-                    } else {
-                        0
-                    };
+                    return self.stat_mode();
                 }
                 self.io[a & 511]
             }

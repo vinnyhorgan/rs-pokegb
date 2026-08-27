@@ -286,9 +286,9 @@ fn harness_wide(gb: &Gb, kind: &str, index: i64, with_sram: bool) {
             271 => gb.io[i] & 0x1F,
             _ => gb.io[i],
         }));
-        // the same expression the CPU's STAT read uses, minus the enable bits
+        // the same value the CPU's STAT read gives, minus the enable bits
         // rs-pokegb does not model
-        let mode = if gb.io[LY] > 143 { 1 } else if gb.ppu_dot < 252 { 3 } else { 0 };
+        let mode = gb.stat_mode();
         let lh = fnv([gb.io[LY], mode].into_iter());
         let eh = fnv([gb.io[IE]].into_iter());
         // reg8 is laid out C B E D L H F A; SameBoy's order is AF BC DE HL SP
