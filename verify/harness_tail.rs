@@ -242,6 +242,15 @@ fn harness_step(gb: &mut Gb) {
             else if r + g + bl > 330 { 1 } else { 2 }
         };
         let sh = fnv(gb.screen.iter().map(|p| shade(*p)));
+        if let Ok(w) = std::env::var("PG_SDUMP") {
+            let lo: i64 = w.parse().unwrap();
+            let hi: i64 = std::env::var("PG_SDUMP_TO").ok()
+                .and_then(|v| v.parse().ok()).unwrap_or(lo);
+            if FRAME >= lo && FRAME <= hi {
+                let v: Vec<u8> = gb.screen.iter().map(|p| shade(*p)).collect();
+                std::fs::write(format!("sdump_{}.bin", FRAME), &v).unwrap();
+            }
+        }
         let th = fnv(gb.video_ram.into_iter());
         let oh = fnv(gb.io[0..160].iter().copied().chain([gb.io[322], gb.io[323]]));
         let rh = fnv([320usize, 322, 323, 327, 328, 329, 330, 331].into_iter().map(|i| gb.io[i]));
