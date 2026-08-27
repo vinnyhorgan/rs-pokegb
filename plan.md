@@ -268,7 +268,9 @@ bitmap stays dark, and every frame comes out 9000 pixels wrong — which looks
 exactly like a catastrophic rendering bug and is not one.
 
 Printing the differing lines as digits, side by side, turned "436 frames, one
-pixel each" into four separate faults within an hour. Three are fixed.
+pixel each" into four separate faults within an hour, and the last of those
+into two more once the trace went down to individual dots. All six are fixed,
+and the screen is now identical on every one of the 314721 frames compared.
 
 ### Fixed: the fetcher was never charged for objects
 
