@@ -91,7 +91,7 @@ identical over 530 full blocks (34734080 instructions), then one side ran out
    I io regs  L ly/stat  E ie  C cpu  S sram  M mbc      all 9500/9500
 -- periodic instruction samples: 6922 samples in common
    H I L E C M W T O                                     all 6922/6922
-   L ly/stat  (1315 more inside SameBoy's batched mode 3)
+   L ly/stat  (1195 more inside SameBoy's batched mode 3)
 
 == cycle-stamped APU events
 1532747 of the 1532747 overlapping events are identical in kind, channel, value
@@ -108,7 +108,7 @@ waveform correlation          0.9956
 Two measurements are not identical, and neither is an emulation difference.
 Both are places where the reference deliberately stops being cycle-exact.
 
-* **1315 STAT samples inside SameBoy's batched mode 3.** `mode3_batching_length`
+* **1195 STAT samples inside SameBoy's batched mode 3.** `mode3_batching_length`
   in `Core/display.c` renders a whole scanline in one step whenever the line has
   objects or a window on it *and* the h-blank STAT interrupt is off -- and then
   leaves `STAT` reading mode 3 for a flat 300 dots, "a bit more than the maximum

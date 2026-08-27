@@ -36,7 +36,7 @@ rendered audio: gain ratio 0.9991, waveform correlation 0.9956 over 38.6 s
 
 Two measurements are not identical, and both are places where SameBoy itself
 stops being cycle-exact: it renders a scanline that has objects or a window on
-it in one step and then reports mode 3 for a flat 300 dots (1315 of the 6922
+it in one step and then reports mode 3 for a flat 300 dots (1195 of the 6922
 STAT samples), and it resolves the sweep unit's overflow check once per APU
 block and stamps the mute it causes at the block's first cycle (2 of 1.53M
 events). `verify/README.md` has both in full.
@@ -49,14 +49,15 @@ game state   317491 frames, 0 mismatches, same final cycle as the movie header
 
 vram, oam, video regs, work RAM, APU regs, HRAM, IO, LY/STAT, IE, CPU,
 SRAM, MBC                        314721/314721 frames identical, all twelve
-screen                           314285/314721 frames identical
+screen                           314407/314721 frames identical
 ```
 
 Twelve of the thirteen columns are exact over the whole movie. The thirteenth is
-the screen, and its 436 frames are all the same thing: a video register written
-mid-scanline lands one pixel late where `SCX & 7` is 0 and the window is off.
-Closing it needs a real pixel FIFO. `verify/tas/README.md` has the movie, the
-replay, and the analysis.
+the screen, and what is left of it is 314 frames in two named classes: one pixel
+at a mid-line boundary, and a band of lines where SameBoy still shows the
+previous frame. `verify/tas/README.md` has the movie, the replay, and the
+analysis; `plan.md` §4 has the four faults this number came down through and
+the eight things that were tried and did nothing.
 
 `verify/README.md` explains the two comparisons, accounts for every difference,
 and shows how to reproduce them:

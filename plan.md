@@ -31,7 +31,7 @@ Two measurements are *accounted for* rather than identical, and both are places
 where SameBoy deliberately stops being cycle-exact. Neither is a defect in
 rs-pokegb and neither should be "fixed" by copying it:
 
-* 1315 of the 6922 STAT samples sit inside SameBoy's batched mode 3
+* 1195 of the 6922 STAT samples sit inside SameBoy's batched mode 3
   (`mode3_batching_length`, `Core/display.c`), which renders a whole scanline in
   one step and then leaves STAT reading mode 3 for a flat 300 dots whenever the
   line has objects or a window and the h-blank STAT interrupt is off. The
@@ -47,7 +47,7 @@ rs-pokegb and neither should be "fixed" by copying it:
 | game state vs gambatte | frames 204–317694, 0 mismatches |
 | VRAM, OAM, video regs, work RAM | 314721/314721 frames each |
 | APU regs, HRAM, IO, LY/STAT, IE, CPU, SRAM, MBC | 314721/314721 frames each |
-| screen | 314285/314721 — 436 frames short, item A |
+| screen | 314407/314721 — 314 frames short, item A |
 
 Twelve of the thirteen columns are now exact over the whole movie. The
 thirteenth is the screen.
@@ -56,18 +56,18 @@ thirteenth is the screen.
 
 | # | item | count | cause |
 |---|---|---|---|
-| A | TAS screen frames | 436 | mid-line register write 1 px late, `SCX & 7 == 0`, window off |
-| F | TAS screen frames 1–2 | 2 | *not* the missing framebuffer — the handoff carries it now and they still differ |
+| A | TAS screen frames | 314 | two classes, both named in §4: one pixel at a mid-line boundary, and a band of stale lines |
 | G | run starts at frame 204 | — | no boot ROM; CGB LCD-enable transient unreproducible |
 
 **Closed:**
 
 | # | item | how |
 |---|---|---|
-| B | TAS work-RAM frames 7862, 43676, 142096 | went away with the STAT/line-counter rewrite; 314721/314721 |
+| B | TAS work-RAM frames 7862, 43676, 142096 | went away with the STAT/line-counter rewrite; 314721/314721 (§5.1) |
 | C | APU events off by 1–12 ticks | the 12-tick NR50 stamp went away with the EI delay; the two 1-tick sweep mutes are SameBoy's block quantisation, now named as such |
 | D | DMG work RAM frames 1–2 | starting from the `$100` handoff instead of a hand-seeded machine |
 | E | TAS APU frames from 312 | the handoff now carries the APU's own state, not just its registers (§3.1) |
+| F | TAS screen frames 1–2 | the handoff carries the frame SameBoy *blits*, not the one it last drew (§4) |
 | — | TAS MBC frames | the RAM bank register is three bits wide and masked `& 3`; Blue writes 40, 88 and 136 through it, and every one selects bank 0 |
 
 ---
@@ -236,99 +236,113 @@ transient reproducible anyway.
 
 ---
 
-## 4. The pixel FIFO (item A) — the long pole
+## 4. The screen (item A)
 
-436 frames, all one signature: a video register written mid-scanline takes
-effect one pixel late where `SCX & 7 == 0` and the window is off.
+**436 → 314 frames.** The characterisation this section used to carry — "436
+frames, one pixel each, a register written mid-scanline one pixel late where
+`SCX & 7 == 0` and the window is off" — was wrong, and it was wrong because it
+had never been looked at. It was inferred from frame *hashes*. A hash says two
+frames differ; it does not say by how much or where.
 
-**Do not try to calibrate it further.** Ruled out by measurement already:
+**The instrument that settled it.** `SB_SDUMP`/`SB_SDUMP_TO` and
+`PG_SDUMP`/`PG_SDUMP_TO` write one byte per pixel, one file per frame, indexed
+by the same frame number both hash streams use, so any differing frame can be
+read out pixel by pixel:
 
-- per-sprite fetcher stalls at 0/1/2/6 dots — no effect on either tape
-- moving the base constant to 91 or 93 — breaks DMG frames 1105/1113/1121
-- moving the `SCX` latch dot across 80/84/88/90/92 — no effect
-- `(SCX & 7) + 1` applied uniformly — fixes the 436 class but costs DMG
-  frames 1105/1113/1121 and TAS 1343/4000, net worse
+```
+( cd sb && SB_TAS=wr.txt SB_HASH=1 SB_RENDER=1 SB_SDUMP=6820 SB_SDUMP_TO=6900 \
+    sameboy_tester --agb --boot cgb_agb_boot.bin --length 120 rom.gb )
+( cd pg && PG_AGB=1 PG_HANDOFF=../handoff.txt PG_TAS=wr.txt PG_HWFRAMES=9000 \
+    PG_SDUMP=6820 PG_SDUMP_TO=6900 harness )
+```
 
-The current model in `src/main.rs::ppu_run` is a dot counter with two penalties
-bolted on: discard `SCX & 7` pixels, and `WINDOW_STALL` dots when the window
-takes over. It cannot express the residual because the residual comes from
-fetch/push alignment that a dot counter does not have.
+**`SB_RENDER=1` is not optional here.** Without it SameBoy never blits, its
+bitmap stays dark, and every frame comes out 9000 pixels wrong — which looks
+exactly like a catastrophic rendering bug and is not one.
 
-**The work:** replace it with a real fetcher and pixel FIFO, matching SameBoy's
-`Core/display.c` state machine — background fetch phases, the 8-pixel shift
-register, the window restart, sprite fetch abort and resume, and the exact dot
-at which each register is latched.
+Printing the differing lines as digits, side by side, turned "436 frames, one
+pixel each" into four separate faults within an hour. Three are fixed.
 
-**Two leads, both found with the widened instrument and neither yet followed:**
+### Fixed: the fetcher was never charged for objects
 
-1. **`Core/display.c:943`.** The background fetcher's tile index is
-   `(SCX + position_in_line + 8 - (GB_is_cgb(gb) && !during_object_fetch)) / 8`.
-   That `-1` is CGB-only, and the movie runs on AGB. It moves the tile boundary
-   by one pixel, which is the signature of the 436, and it cannot touch the DMG
-   tape. It is **not** a one-line translation, though: `position_in_line` is the
-   fetcher's position, which runs ahead of the pixel being pushed, so the `-1`
-   compensates for a fetch phase rs-pokegb's per-pixel renderer does not have.
-   Applying it directly to `x + SCX` shifts a whole tile column. It says where
-   the difference lives, not what to type.
-2. ~~**rs-pokegb reads SCX once per pixel; a fetcher reads it once per tile.**~~
-   **Tried, and it is a no-op.** The renderer was changed to latch the map byte,
-   the tile row and the fine `x` at each 8-pixel group boundary — SCX and SCY
-   sampled once per fetch, the eight pixels shifted out from the latch — which
-   is what a fetcher does. Both tapes came out *byte-identical*: 9500/9500
-   screens on DMG, and a TAS hash file that `cmp` reports as the same file. Blue
-   never moves SCX mid-line across a tile boundary, so fetch granularity is
-   invisible to it. The change was reverted; it bought nothing and cost lines.
+The background fetcher stops for six dots per object while the object's two
+tile bytes are read, and the first object of a group waits additionally for the
+fetch already in flight to reach its last read. rs-pokegb charged nothing, so
+every pixel after the first object on a line was drawn early, and a register
+written mid-line landed late by however many objects the line had passed. Frame
+5119 was 22 pixels of a scanline; the line had four objects on it.
 
-Ruled out by measurement, again, with the new instrument: `FIRST_PIXEL` is
-uniquely 99 on the DMG tape — 96, 97, 98 and 100 each cost between three and
-five screen frames (1105, 1113, 1121, 2581, 3978). The base constant is not the
-lever.
+```rust
+pen += if pen == 0 { 6 + 5u8.saturating_sub(x.wrapping_add(SCX) & 7) } else { 6 };
+```
 
-**How to do it without breaking everything:**
+The `5` is not a guess: 4 and 6 each cost frames the 5 does not (measured over a
+2312-frame window; 5 leaves 1 frame, 4 leaves 3, 6 leaves 3).
 
-1. Build it behind a flag with the current renderer retained, so both can run.
-2. Use §2.3 lockstep, not frame hashes, to drive it — SameBoy's display state
-   is observable through `LY`/`STAT` reads and the trace, so the fetcher can be
-   compared far more finely than one hash per frame.
-3. A/B every step against both tapes. DMG is at 9500/9500; any regression there
-   is immediate signal.
+### Fixed: OAM was read per pixel instead of scanned once, over time
 
-**Trap, already paid for once:** the current renderer's guard is
-`ppu_dot >= first && ppu_dot < first + 160`. Replacing the upper bound with a
-pixel counter alone drops the dot bound, and because `LY` increments at dot 452,
-the renderer then draws four pixels of the *next* line at dots 453–456 —
-everything shifts up one scanline from the first window row. Keep an explicit
-`ppu_dot < 452` bound. (Since the dot renumbering this bound is `ppu_dot < 3`
-of the following line, which is unreachable, so the guard is now the pixel
-counter alone.)
+Mode 2 walks OAM two dots to an object and keeps what it finds; the line is then
+drawn from that list. rs-pokegb re-read OAM for every pixel of every line.
 
-**What `STAT` can and cannot drive this.** The mode bits looked like a free,
-much finer signal than one screen hash per frame — mode 3 ends exactly when the
-last pixel leaves the fetcher, so the length of mode 3 *is* the fetcher's answer.
-It is not free. `mode3_batching_length` in `Core/display.c` renders a scanline in
-one step and reports a flat 300 dots of mode 3 whenever the line has objects or
-a window on it and the h-blank STAT interrupt is off — which is three quarters
-of the visible lines on `walk.txt`. So `STAT` pins mode 3 exactly on lines with
-no objects and no window (`167 + SCX & 7` dots, reproduced), and says nothing at
-all on the lines the fetcher work is actually about. Drive §4 from the screen
-hashes and the instruction lockstep.
+The part that mattered is subtler than the latch. `add_object_from_index` in
+`Core/display.c` only refreshes the Y/X bus **when no DMA is running, or when
+the CPU is halted**. Blue's DMA routine spins in HRAM rather than halting, so
+for the ~160 machine cycles a transfer takes, the scan matches every object
+against the last pair it managed to read — and finds none. A line the DMA
+crosses has no objects at all. That is frames 6325 and 6326, where SameBoy drew
+a clean line 0 and rs-pokegb drew a sprite on it.
 
-**Acceptance:** DMG screen 9500/9500, TAS screen 314721/314721.
+### Fixed: the handoff carried the wrong frame
 
-**This is the only phase that is genuinely hard.** Budget accordingly: SameBoy's
-`display.c` is ~2000 lines and 30-plus states, and it carries its own
-`TODO: Verify fetcher access timings in this case`.
+Frames 1 and 2. `sb_handoff_dump` dumped `gb->screen`, the PPU's render target,
+which at `$2024` still holds the boot ROM's dark screen. The frame the tester
+*hashes* is the blitted one, and the blit that lands on the snapshot is white:
+the snapshot is taken partway down a frame that rs-pokegb never ran, and
+SameBoy shows white rather than half a picture. The dump now takes `bitmap`,
+and the loader sets `blank_frame` and whites the panel to match.
 
----
+### Still open: two classes, 314 frames
 
-## 5. The remaining known divergences (items B, C)
+1. **One pixel, at a mid-line boundary** (4015, 6825, and most of the 314). The
+   register write itself is on the right cycle — the whole rest of the line
+   agrees — so rs-pokegb's pixel counter is one ahead of SameBoy's `lcd_x` at
+   that dot. `FIRST_PIXEL + agb` closes 4015 and 6825 and opens 4000; see §4.1.
+2. **A band of stale lines** (6896: lines 106–142). SameBoy shows the previous
+   frame's content there; rs-pokegb shows white. Not the blanking model —
+   blitting white while leaving the render target alone, which is what SameBoy
+   does, changes nothing measurable.
 
-### 5.1 Three work-RAM frames (B)
+### 4.1 Ruled out by measurement
 
-Frames 7862, 43676, 142096 of the movie. Never investigated. `PG_WDUMP` and
-`SB_WDUMP` dump work RAM at a chosen frame; one run each names the bytes. Do
-this early — it is an hour, and it might be the same start-up class as D, or it
-might be something structural that §2 would have caught anyway.
+Each of these was tried against both tapes and produced no improvement. Do not
+re-try them without new evidence.
+
+| tried | result |
+|---|---|
+| latching the map byte and fine `x` per 8-pixel group | **byte-identical** output on both tapes; Blue never moves SCX mid-line across a tile boundary |
+| `FIRST_PIXEL` 96, 97, 98, 100 | 99 is uniquely correct on DMG; 98 costs 4 frames, 100 costs 3 |
+| `mode3_delay = SCX & 7` instead of `+ 1` | identical on both tapes |
+| object alignment term 4 or 6 instead of 5 | each costs 2 frames the 5 does not |
+| no OAM scan on the first line after LCD enable | no-op on both tapes |
+| gating object *drawing* on `LCDC` bit 1 | no-op; Blue never clears it |
+| blitting white without wiping the render target | no-op |
+| `FIRST_PIXEL + 1` on AGB only | closes 4015 and 6825, opens 4000 — net effect over the whole movie is the open question |
+
+`Core/display.c:943`'s CGB-only `-1` in the fetcher's tile index remains the one
+untried lead with a mechanism behind it. It is not a one-line translation:
+`position_in_line` is the fetcher's position, which runs ahead of the pixel
+being pushed, so the `-1` compensates for a fetch phase rs-pokegb's per-pixel
+renderer does not have. Applying it to `x + SCX` shifts a whole tile column.
+
+## 5. The remaining known divergences (items B, C) — **both closed**
+
+### 5.1 Three work-RAM frames (B) — **closed**
+
+Frames 7862, 43676, 142096 of the movie. They went away with the STAT and
+line-counter rewrite of §2, before anyone looked at them: work RAM is now
+314721/314721 over the whole movie. The lesson is the one §4 repeats — the
+three were a symptom of PPU timing, not of anything in work RAM, and the way to
+have known that sooner was to look rather than to file them.
 
 ### 5.2 Three APU events (C) — **closed**
 
@@ -427,6 +441,10 @@ demonstrably cannot close the gap.
   classifying screen pixels by RGB brightness is wrong. `sb_shade` in
   `Tester/main.c` recovers the palette index. Before that fix the comparison
   reported ~8600 bogus pixel mismatches per frame across an entire fade.
+- **`SB_RENDER=1` is required for anything that reads pixels**, `SB_SDUMP`
+  included. Without it SameBoy never blits, its bitmap stays dark, and every
+  frame reads as ~9000 pixels wrong — which looks like a catastrophic
+  rendering bug and is an unset environment variable.
 - **`sameboy_tester --length` is in seconds**, not frames.
 - **`pkill -f <pattern>` matches the agent's own shell.** Kill by PID, or
   `pkill -9 -x sameboy_tester`.
