@@ -24,3 +24,4 @@ bad = [hw for hw in common if g[hw + off] != s[hw]]
 print("offset %d | %d frames compared | %d mismatches" % (off, len(common), len(bad)))
 for hw in bad[:5]:
     print("  sameboy frame %d\n    gambatte %s\n    sameboy  %s" % (hw, g[hw + off], s[hw]))
+sys.exit(1 if bad else 0)

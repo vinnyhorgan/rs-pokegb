@@ -5,7 +5,8 @@
 #
 # Gambatte is the reference: it is the core the movie was recorded on, and the
 # whole run reproduces cycle-exactly against the header's CycleCount.
-set -e
+set -u
+fail=0
 here=$(cd "$(dirname "$0")" && pwd)
 ROM=${1:?usage: replay.sh <rom.gb> <boot.bin> [frames]}
 BOOT=${2:?usage: replay.sh <rom.gb> <boot.bin> [frames]}
@@ -17,21 +18,21 @@ mkdir -p "$W/sav" "$W/pg"
 
 echo "== gambatte (reference)"
 "$here/gbdrv" --rom "$ROM" --bios "$BOOT" --savedir "$W/sav" \
-              --tas "$here/wr.txt" --length "$N" --trace "$W/gb.txt"
+              --tas "$here/wr.txt" --length "$N" --trace "$W/gb.txt" || exit 1
 
 echo "== sameboy"
 ( cd "$here" && SB_TAS=wr.txt SB_TRACE="$W/sb.txt" SB_TRACE_EVERY=1 \
-    "$SB" --agb --boot "$BOOT" --length $((N / 60 + 5)) "$ROM" >/dev/null 2>&1 )
-python3 "$here/cmp.py" "$W/gb.txt" "$W/sb.txt"
+    "$SB" --agb --boot "$BOOT" --length $((N / 60 + 5)) "$ROM" >/dev/null 2>&1 ) || exit 1
+python3 "$here/cmp.py" "$W/gb.txt" "$W/sb.txt" || fail=1
 
 echo "== rs-pokegb"
 # It has no boot ROM and cannot run the AGB firmware, so it starts from the
 # machine SameBoy hands it at the game's first v-blank.
 ( cd "$here" && SB_TAS=wr.txt SB_HANDOFF="$W/handoff.txt" SB_HANDOFF_AT=0x2024 \
-    "$SB" --agb --boot "$BOOT" --length 12 "$ROM" >/dev/null 2>&1 )
+    "$SB" --agb --boot "$BOOT" --length 12 "$ROM" >/dev/null 2>&1 ) || exit 1
 ln -sf "$ROM" "$W/pg/rom.gb"
 ( cd "$W/pg" && PG_AGB=1 PG_HANDOFF=../handoff.txt PG_TAS="$here/wr.txt" \
-    PG_TRACE=pg.txt PG_HWFRAMES="$N" "$HARNESS" >/dev/null 2>&1 )
+    PG_TRACE=pg.txt PG_HWFRAMES="$N" "$HARNESS" >/dev/null 2>&1 ) || exit 1
 python3 - "$W/gb.txt" "$W/pg/pg.txt" <<'PY'
 import sys
 def load(p): return {int(l.split()[0]): tuple(l.split()[3:]) for l in open(p)}
@@ -41,4 +42,9 @@ ok = [i for i in c if g[i] == p[i]]
 bad = [i for i in c if i >= ok[0] and g[i] != p[i]]
 print("rs-pokegb: follows gambatte from frame %d to %s" %
       (ok[0], bad[0] - 1 if bad else c[-1]))
+sys.exit(1 if bad else 0)
 PY
+[ $? -eq 0 ] || fail=1
+
+if [ "$fail" -eq 0 ]; then echo "PASS"; else echo "FAIL"; fi
+exit "$fail"
