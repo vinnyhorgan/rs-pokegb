@@ -1574,6 +1574,9 @@ impl Gb {
                         // Stopping the channel on the cycle it would have read wave
                         // RAM makes it latch whatever the address bus is holding.
                         self.apu.wave.byte = self.io[WAVE + (self.pc & 0xF) as usize];
+                    } else if self.apu.active[2] && self.apu.wave.just_read {
+                        // One cycle later the bus still holds NR30's own address.
+                        self.apu.wave.byte = self.io[WAVE + 0xA];
                     }
                     self.apu.active[2] = false;
                     self.apu_set(2, 0);
