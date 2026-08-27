@@ -8,7 +8,7 @@
 set -euo pipefail
 
 SB=${1:?usage: verify/run.sh <sameboy tree> [frames]}
-FRAMES=${2:-8000}
+FRAMES=${2:-9500}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 TESTER=$SB/build/bin/tester/sameboy_tester
@@ -31,13 +31,13 @@ ln -sf "$ROOT/rom.gb" "$WORK/rs/rom.gb"
 
 echo "== SameBoy, $FRAMES frames"
 ( cd "$WORK/sb" && SB_HASH=1 SB_RENDER=1 SB_APURESET=1 SB_ZERO_RAM=1 \
-    SB_SCRIPT2="$HERE/input.txt" SB_APU="$WORK/sb/apu.log" SB_LCD="$WORK/sb/lcd.log" \
+    SB_SCRIPT2="$HERE/walk.txt" SB_APU="$WORK/sb/apu.log" SB_LCD="$WORK/sb/lcd.log" \
     "$TESTER" --dmg --length "$SECONDS_ARG" rom.gb > state.txt 2>/dev/null )
 
 echo "== rs-pokegb, $FRAMES frames"
 # the state SameBoy's boot ROM leaves behind, which rs-pokegb never runs
 ( cd "$WORK/rs" && PG_DIV=0xBC9C PG_LCDC=0x91 PG_LY=144 PG_DOT=0 \
-    PG_SCRIPT="$HERE/input.txt" PG_FRAMES="$FRAMES" PG_APU="$WORK/rs/apu.log" \
+    PG_SCRIPT="$HERE/walk.txt" PG_FRAMES="$FRAMES" PG_APU="$WORK/rs/apu.log" \
     PG_LCD="$WORK/rs/lcd.log" \
     "$HERE/harness/target/release/harness" > state.txt 2>/dev/null )
 
@@ -55,9 +55,9 @@ if python3 -c "import numpy" 2>/dev/null; then
     echo
     echo "== rendered audio (first 40 s)"
     ( cd "$WORK/sb" && SB_WAV="$WORK/sb/out.pcm" SB_APURESET=1 SB_ZERO_RAM=1 \
-        SB_SCRIPT2="$HERE/input.txt" "$TESTER" --dmg --length 40 rom.gb >/dev/null 2>&1 )
+        SB_SCRIPT2="$HERE/walk.txt" "$TESTER" --dmg --length 40 rom.gb >/dev/null 2>&1 )
     ( cd "$WORK/rs" && PG_DIV=0xBC9C PG_LCDC=0x91 PG_LY=144 PG_DOT=0 \
-        PG_SCRIPT="$HERE/input.txt" PG_FRAMES=2200 PG_WAV="$WORK/rs/out.pcm" \
+        PG_SCRIPT="$HERE/walk.txt" PG_FRAMES=2400 PG_WAV="$WORK/rs/out.pcm" \
         "$HERE/harness/target/release/harness" >/dev/null 2>&1 )
     python3 "$HERE/compare_audio.py" "$WORK/sb/out.pcm" "$WORK/rs/out.pcm"
 else

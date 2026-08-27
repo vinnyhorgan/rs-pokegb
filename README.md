@@ -14,21 +14,41 @@ here, link cable aside, down to the DMG's audio glitches.
 ## Accuracy
 
 rs-pokegb is as accurate as SameBoy at running Pokémon Blue, and that is meant
-to be checked rather than believed. Over an 8000-frame scripted playthrough:
+to be checked rather than believed. Two comparisons, both against SameBoy.
+
+**A 9500-frame scripted playthrough on DMG** (`verify/walk.txt`: five warps,
+Oak's cutscene, into his lab):
 
 ```
-F screen       8000/8000 frames identical
-T vram         8000/8000 frames identical
-O oam          8000/8000 frames identical
-R video regs   8000/8000 frames identical
-W wram         7998/8000 frames identical   (frames 1-2: RAM Blue has not written yet)
-P apu regs     8000/8000 frames identical
+F screen       9500/9500 frames identical
+T vram         9500/9500 frames identical
+O oam          9500/9500 frames identical
+R video regs   9500/9500 frames identical
+W wram         9498/9500 frames identical   (frames 1-2: dead stack below SP)
+P apu regs     9500/9500 frames identical
 
-1207631 of the 1207631 overlapping APU events are identical in kind, channel and value
-1207627 of those land on the same 2 MHz APU tick
+1532747 of the 1532747 overlapping APU events are identical in kind, channel and value
+1532744 of those land on the same 2 MHz APU tick
+20 of the 20 LCD on/off transitions land on the same tick
 
-rendered audio: gain ratio 0.9992, waveform correlation 0.9894 over 37 s
+rendered audio: gain ratio 0.9991, waveform correlation 0.9901 over 38.6 s
 ```
+
+**MrWint's world-record TAS, all 317695 frames of it**, replayed on real AGB
+firmware from a SameBoy handoff -- the whole game, eight badges, Hall of Fame:
+
+```
+game state   317491 frames, 0 mismatches, same final cycle as the movie header
+T vram       314721/314721 frames identical
+O oam        314721/314721 frames identical
+R video regs 314721/314721 frames identical
+W wram       314718/314721 frames identical
+F screen     314285/314721 frames identical   (436 frames, one pixel each)
+```
+
+The 436 are all the same thing: a video register written mid-scanline lands one
+pixel late where `SCX & 7` is 0 and the window is off. Closing it needs a real
+pixel FIFO. `verify/tas/README.md` has the movie, the replay, and the analysis.
 
 `verify/README.md` explains the two comparisons, accounts for every difference,
 and shows how to reproduce them:
