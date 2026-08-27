@@ -66,6 +66,29 @@ sub('''    fn apu_write(&mut self, addr: u16, value: u8) {
         let mut reg = addr as usize & 511;
         harness_apu_write(reg, value);''')
 
+# one line per dot of mode 3, which is where a scanline's stalls are visible
+sub('''                if self.m3 {
+                    self.m3_dot();''',
+    '''                if self.m3 {
+                    self.m3_dot();
+                    harness_dotlog(self);''')
+
+# and one line per object fetch, so a scanline's stalls can be accounted for
+sub('''            self.in_obj = true;
+            self.obj_phase = 1;
+            self.obj_dot();''',
+    '''            self.in_obj = true;
+            harness_objlog(self, xm);
+            self.obj_phase = 1;
+            self.obj_dot();''')
+
+# one line per pixel actually put on the panel, for reading a scanline back
+sub('''        self.pil = self.pil.wrapping_add(1);
+        self.lcd_x += 1;''',
+    '''        harness_pxlog(self);
+        self.pil = self.pil.wrapping_add(1);
+        self.lcd_x += 1;''')
+
 # every LCDC bit-7 change, to line the LCD-off white flash up with SameBoy's
 sub("""                    if addr == 65344 && val & 128 != 0""",
     """                    if addr == 65344 {

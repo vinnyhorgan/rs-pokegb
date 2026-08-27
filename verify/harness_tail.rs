@@ -105,7 +105,7 @@ fn harness_finish() -> ! {
             let f = BLOCK.as_mut().unwrap();
             writeln!(f, "{} {} {:016x} {}", BLOCK_INDEX, BLOCK_COUNT, BLOCK_HASH, BLOCK_CYCLES).unwrap();
         }
-        for f in [&mut BLOCK, &mut TRACE, &mut EXEC, &mut APULOG, &mut LCDLOG] {
+        for f in [&mut BLOCK, &mut TRACE, &mut EXEC, &mut APULOG, &mut LCDLOG, &mut PXLOG] {
             if let Some(f) = f { f.flush().unwrap(); }
         }
         if let Some(f) = &mut OUT { f.flush().unwrap(); }
@@ -173,6 +173,49 @@ fn tas_lcdc(gb: &mut Gb) {
         } else {
             cc + 4 * 456
         };
+    }
+}
+
+// One line per pixel the PPU puts on the panel, for one chosen frame and line:
+// dot, lcd_x, position_in_line.  The same three numbers SameBoy's SB_PXLOG
+// writes, so a scanline can be read back side by side.
+static mut PXLOG: Option<std::io::BufWriter<std::fs::File>> = None;
+static mut PXLOG_FRAME: i64 = -1;
+static mut PXLOG_LINE: i64 = -1;
+
+fn harness_pxlog(gb: &Gb) {
+    unsafe {
+        if FRAME + 1 != PXLOG_FRAME || gb.line as i64 != PXLOG_LINE {
+            return;
+        }
+        if let Some(f) = &mut PXLOG {
+            writeln!(f, "{} {} {}", gb.ppu_dot, gb.lcd_x, gb.pil).unwrap();
+        }
+    }
+}
+
+fn harness_dotlog(gb: &Gb) {
+    unsafe {
+        if FRAME + 1 != PXLOG_FRAME || gb.line as i64 != PXLOG_LINE {
+            return;
+        }
+        if let Some(f) = &mut PXLOG {
+            writeln!(f, "D {} pil={} x={} fs={} sz={} wx={} wy={} lcdc={:02x} wxr={}",
+                gb.ppu_dot, gb.pil, gb.lcd_x, gb.fetch_state, gb.bg_size,
+                gb.wx_trig as u8, gb.wy_trig as u8, gb.io[LCDC], gb.io[331]).unwrap();
+        }
+    }
+}
+
+fn harness_objlog(gb: &Gb, xm: u8) {
+    unsafe {
+        if FRAME + 1 != PXLOG_FRAME || gb.line as i64 != PXLOG_LINE {
+            return;
+        }
+        if let Some(f) = &mut PXLOG {
+            writeln!(f, "O {} xm={} ox={} pil={}", gb.ppu_dot, xm,
+                gb.objs[gb.n_objs as usize - 1][1], gb.pil).unwrap();
+        }
     }
 }
 
@@ -674,6 +717,14 @@ fn main() {
     if let Some(v) = knob("PG_LCDC") { gb.io[LCDC] = v as u8; }
     if let Some(v) = knob("PG_LY") { gb.io[LY] = v as u8; }
     if let Some(v) = knob("PG_DOT") { gb.ppu_dot = v as u16; }
+    if let Ok(w) = std::env::var("PG_PXLOG") {
+        let p: Vec<&str> = w.splitn(3, ':').collect();
+        unsafe {
+            PXLOG_FRAME = p[0].parse().unwrap();
+            PXLOG_LINE = p[1].parse().unwrap();
+            PXLOG = Some(std::io::BufWriter::new(std::fs::File::create(p[2]).unwrap()));
+        }
+    }
     if let Ok(w) = std::env::var("PG_WAV") {
         let (producer, consumer) = rtrb::RingBuffer::<f32>::new(1 << 24);
         gb.apu.sample_rate = 48000;
