@@ -66,6 +66,13 @@ struct Gb {
     // Pixels pushed out on this line so far, and dots the fetcher is stalled for.
     px: u8,
     stall: u8,
+    // A DMG takes a few cycles to wire up the other half of the key matrix, and
+    // during that window both halves are wired at once -- though the register
+    // still reads back the selection that was just written.  Gen 1 reads FF00
+    // six to ten times in a row for exactly this reason.  A CGB switches at
+    // once, so the movie's AGB run never sees it.
+    joyp_delay: u8,
+    joyp_switch: u8,
     window_on: bool,
     window_x: u8,
     window_line: u8,
@@ -102,6 +109,8 @@ impl Gb {
             mode3_delay: 0,
             px: 0,
             stall: 0,
+            joyp_delay: 0,
+            joyp_switch: 0,
             window_on: false,
             window_x: 0,
             window_line: 255,
@@ -290,9 +299,24 @@ impl Gb {
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
                     if addr == 65280 {
-                        let changed = (self.io[256] ^ val) & 0x30 != 0;
-                        self.io[256] = (val & 0xF0) | (self.io[256] & 0x0F);
-                        if changed {
+                        if (self.io[256] ^ val) & 0x30 != 0 {
+                            if !self.agb {
+                                if self.joyp_delay != 0 {
+                                    self.io[256] = (self.joyp_switch & 0xF0) | (self.io[256] & 0x0F);
+                                }
+                                self.joyp_switch = val;
+                                let i = ((self.io[256] >> 4) & 3) | ((val >> 4) & 3) << 2;
+                                // measured on hardware: how long depends on
+                                // which line is being left and which taken
+                                let d = match i {
+                                    4 | 6 | 12 | 14 => 24,
+                                    8 | 9 | 13 => 12,
+                                    _ => 0,
+                                };
+                                self.joyp_delay = self.joyp_delay.max(d);
+                            }
+                            let v = if self.joyp_delay != 0 { val & self.io[256] } else { val };
+                            self.io[256] = (v & 0xF0) | (self.io[256] & 0x0F);
                             self.update_joyp();
                         }
                         return self.io[256];
@@ -301,6 +325,11 @@ impl Gb {
                 }
 
                 if addr == 65280 {
+                    // Mid-switch the matrix reads as if both lines were wired,
+                    // but the two select bits already read back as written.
+                    if self.joyp_delay != 0 {
+                        return (self.io[256] & !0x30) | (self.joyp_switch & 0x30);
+                    }
                     return self.io[256];
                 }
                 if addr == 65345 {
@@ -508,6 +537,13 @@ impl Gb {
                 // frame would be, so the window keeps its pace with the LCD off.
                 if self.since_present >= 70224 {
                     self.present();
+                }
+            }
+            if self.joyp_delay != 0 {
+                self.joyp_delay -= 1;
+                if self.joyp_delay == 0 {
+                    self.io[256] = (self.joyp_switch & 0xF0) | (self.io[256] & 0x0F);
+                    self.update_joyp();
                 }
             }
             self.since_present += 1;

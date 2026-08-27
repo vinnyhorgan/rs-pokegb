@@ -52,6 +52,10 @@ static mut BLOCK: Option<std::io::BufWriter<std::fs::File>> = None;
 // does not -- so block hashing is armed at the first instruction whose PC is
 // PG_BLOCK_AT (default $100, the boot handoff).
 static mut BLOCK_ANCHOR: u16 = 0x100;
+// PG_EXEC_BLOCK gates the full trace to one block of the block-hash stream and
+// its two neighbours, which is how a bad block found by the cheap pass gets read
+// at instruction resolution without writing out the other 21000.
+static mut EXEC_BLOCK: i64 = -1;
 static mut BLOCK_ARMED: bool = false;
 static mut BLOCK_HASH: u64 = FNV0;
 static mut BLOCK_INDEX: u64 = 0;
@@ -336,7 +340,11 @@ static mut SAMPLE_INDEX: i64 = 0;
 fn harness_step(gb: &mut Gb) {
     tas_clock(gb);
     unsafe {
-        let want_exec = EXEC.is_some() && FRAME >= EXEC_FROM && (EXEC_TO < 0 || FRAME <= EXEC_TO);
+        let want_exec = EXEC.is_some() && if EXEC_BLOCK >= 0 {
+            BLOCK_INDEX as i64 >= EXEC_BLOCK - 1 && BLOCK_INDEX as i64 <= EXEC_BLOCK + 1
+        } else {
+            FRAME >= EXEC_FROM && (EXEC_TO < 0 || FRAME <= EXEC_TO)
+        };
         if want_exec || BLOCK.is_some() {
             let dispatching = gb.ime && gb.io[IF] & gb.io[IE] & 1 != 0;
             if BLOCK.is_some() && !BLOCK_ARMED && !gb.halt && !dispatching && gb.pc == BLOCK_ANCHOR {
@@ -507,6 +515,7 @@ fn main() {
             EXEC = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
             if let Ok(v) = std::env::var("PG_EXEC_FROM") { EXEC_FROM = v.parse().unwrap(); }
             if let Ok(v) = std::env::var("PG_EXEC_TO") { EXEC_TO = v.parse().unwrap(); }
+            if let Ok(v) = std::env::var("PG_EXEC_BLOCK") { EXEC_BLOCK = v.parse().unwrap(); }
         }
         if let Ok(p) = std::env::var("PG_BLOCK") {
             BLOCK = Some(std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
