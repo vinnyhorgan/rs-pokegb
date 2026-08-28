@@ -1382,11 +1382,10 @@ impl ApplicationHandler for App {
 
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    if code == KeyCode::Enter && self.alt {
-                        if event.state == ElementState::Pressed
-                            && !event.repeat
-                            && let Some(window) = &self.window
-                        {
+                    // Only the press is swallowed.  Swallowing the release too
+                    // leaves Start held down when alt is taken after Enter.
+                    if code == KeyCode::Enter && self.alt && event.state == ElementState::Pressed {
+                        if !event.repeat && let Some(window) = &self.window {
                             let full = window.fullscreen().is_none();
                             window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
                         }
