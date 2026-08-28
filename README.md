@@ -11,6 +11,29 @@ STAT interrupt, no CGB, no MBC beyond the two bank registers Blue writes, no
 8×16 sprites, no `stop` — Blue reaches none of it. What Blue *does* reach is all
 here, link cable aside, down to the DMG's audio glitches.
 
+## Colour
+
+Blue is a DMG game (`$0143` is `$00`) with Super Game Boy enhancement (`$0146`
+is `$03`), so there are two different colourings of it and **C** switches
+between them:
+
+- **GBC / GBA.** Blue runs in DMG-compatibility mode, and the boot ROM hashes
+  the cartridge title to pick one palette for the entire game: blue background,
+  red sprites. Nintendo chose it, not Game Freak.
+- **Super Game Boy.** The game colours itself. It sends its own palettes over
+  the joypad port — one per town, one per Pokémon species, out of the 41 in the
+  disassembly's `SuperPalettes` — so Pallet Town, Viridian and Cerulean each
+  look different and Charmander is red where Bulbasaur is green. This is the
+  only mode whose colour the developers picked.
+
+The window is always the SGB machine, because the game asks once during its own
+init and colours the whole run on the answer; C only picks which of the two
+palettes gets drawn. The border is not implemented: it needs a 256×224 window,
+and the transfers that carry it are received and dropped.
+
+**The SGB path is not verified against SameBoy.** Everything under *Accuracy*
+below is the non-SGB machine, which is what every tape here runs.
+
 ## Accuracy
 
 rs-pokegb is as accurate as SameBoy at running Pokémon Blue, and that is meant
@@ -83,3 +106,4 @@ Put Pokémon Blue next to the binary as `rom.gb`; the save file is `rom.sav`.
 | Enter / Backspace | Start / Select |
 | Left Shift | 5× speed while held |
 | Alt+Enter | fullscreen |
+| C | Super Game Boy colours on/off |

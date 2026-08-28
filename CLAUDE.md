@@ -67,6 +67,11 @@ any difference, so they are safe to trust in a script.
   the limit; the user has been bitten by a fleet of testers eating the machine.
 - **New constants must sit after `const F_MASK`** in `src/main.rs` —
   `verify/mkharness.py` slices the file from there to build the harness.
+- **Never open a section with a `// =====` rule above the audio banner.**
+  mkharness cuts from `struct App {` to the *first* `// =====`, so a second one
+  earlier splices the window code straight back into the harness. The SGB
+  section uses dashes for exactly this reason; mkharness now asserts the banner
+  it finds is the audio one, so the trap fails loudly instead of silently.
 - **The window, the input handling and the frame loop are measured by nothing.**
   mkharness drops them, so no tape can fail on them. `verify/build.sh` at least
   compiles them now; that is the whole of their coverage, and a behaviour change
@@ -103,6 +108,8 @@ from `src/main.rs`; the pairs write the same format so their outputs diff.
 | `SB_BLOCK` / `PG_BLOCK` | the same record, hashed per 65536 instructions — the cheap full-run lockstep |
 | `SB_HASH` / `PG_HWFRAMES` | the thirteen-column frame hash |
 | `SB_SDUMP` / `PG_SDUMP` | one byte per pixel, one file per frame |
+| `PG_CDUMP` / `PG_CDUMP_TO` | the frame as a PPM, in the colours the window would show — the only instrument that can see a palette at all, since everything else reduces to four shades |
+| `PG_SGB`, `PG_SGB_GBC` | make the machine an SGB; draw it with the GBC palette instead. No `SB_` pair yet — nothing here compares the SGB against SameBoy |
 | `SB_PXLOG` / `PG_PXLOG` | `frame:line:path` — one line per **dot** of one scanline: fetcher state, FIFO depth, `position_in_line`, `lcd_x`, window registers |
 
 The block record carries LY and the STAT mode, so a PPU register that is right

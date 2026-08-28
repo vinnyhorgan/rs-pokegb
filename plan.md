@@ -595,6 +595,58 @@ frame hash and unmistakable in a dot trace.
 
 ---
 
+## 8.5 Super Game Boy colour — shipped, **not verified**
+
+Blue is a DMG game (`$0143` = `$00`) with SGB enhancement (`$0146` = `$03` and
+the old licensee byte `$33`, which is what arms it). On an SGB it colours itself:
+`data/sgb/sgb_palettes.asm` holds 41 palettes, one per town and one per Pokémon
+species, and `data/pokemon/palettes.asm` assigns every one of the 151. That is
+the only colouring Game Freak chose — a GBC or a GBA instead washes the whole
+game in the one palette its boot ROM picks from the title hash, which is what
+`PALETTE` holds.
+
+What is implemented is the palette half and nothing more. `data/sgb/sgb_packets.asm`
+lists every SGB macro the game has, and it sends exactly eight commands:
+
+| command | here |
+|---|---|
+| `MLT_REQ` `$11` | answered — `CheckSGB` reads the player index out of `FF00`'s low nibble, and this is the only thing it looks at |
+| `PAL_TRN` `$0B`, `PAL_SET` `$0A` | 512 palettes transferred through the *screen*, four put in play |
+| `ATTR_BLK` `$04` | rectangles of 8×8 cells, each naming a palette |
+| `MASK_EN` `$17` | freeze / black / colour 0 |
+| `CHR_TRN` `$13`, `PCT_TRN` `$14` | received and dropped: the border needs a 256×224 window |
+| `DATA_SND` `$0F` | ignored; it writes SNES RAM and never reaches the screen |
+
+`ATTR_TRN`, `ATTR_CHR`, `ATTR_LIN`, `ATTR_DIV` and the four `PAL01`-style
+commands are not implemented at all, because Blue has no macro for them.
+
+**Three things to know before touching it.**
+
+*It is measured against the disassembly, not against SameBoy.* The colours were
+checked by dumping a rendered frame and matching it to `sgb_palettes.asm`
+(`#F7F78C`, `#739CEF`, `#9494C6`, `#393984` are `PAL_LOGO1`/`PAL_LOGO2`
+verbatim), which proves the whole chain — pulse decode, VRAM transfer, `PAL_SET`,
+`ATTR_BLK` — carries the right bytes. It does not prove the *timing* is SameBoy's.
+`sameboy_tester --sgb` exists and `sgb2_boot.bin` is SameBoy's own, already
+built, so the tape is buildable whenever it is wanted.
+
+*`ready_pulse` starts true, and that is a boot-ROM assumption, not a port bug.*
+SameBoy starts it false; its SGB boot program has already left the two select
+lines idle high by the time the cartridge runs. There is no boot ROM here, so
+the receiver has to start where one would have left it. With it false the very
+first packet Blue sends — the `MLT_REQ` inside `CheckSGB` — is dropped, the game
+concludes it is on a plain DMG, and it stays grey for the rest of the run with
+no error anywhere. This was found by logging the pulse stream, not by reasoning.
+
+*Turning the SGB on changes what the CPU does.* `wOnSGB` becomes 1, the game
+takes the border and palette transfer path through its own init, and from there
+it is a different execution than every tape here measures. That is why
+`sgb.on` is false in the harness and set only by the window, and why the C key
+is a *display* toggle over an SGB that is always running rather than a switch
+between two machines.
+
+---
+
 ## 9. Non-goals
 
 Unchanged: rs-pokegb runs Pokémon Blue and nothing else. No timer, no serial, no
