@@ -20,20 +20,30 @@
 # patch or the movie does.  About 9 minutes for the whole movie, and a lot less
 # with a frame count: `--rs-only 42000` is 70 seconds and covers the first of
 # every class of screen fault found so far.  It needs a full run first.
+#
+# MOVIE names a script in this directory (default "wr") and picks its own run/
+# directory, so two movies do not overwrite each other's hashes or handoff:
+#
+#   MOVIE=geg verify/tas/deep.sh --rs-only
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
+MOVIE=${MOVIE:-wr}
+TAS=$HERE/$MOVIE.txt
+[ -f "$TAS" ] || { echo "no such movie script: $TAS" >&2; exit 1; }
 W=$HERE/run
+[ "$MOVIE" = wr ] || W=$HERE/run-$MOVIE
+case "$MOVIE" in wr) FULL=317695 ;; geg) FULL=36057 ;; *) FULL= ;; esac
 SB=${SAMEBOY:-$HERE/../../../SameBoy/build/bin/tester/sameboy_tester}
 HARNESS=${HARNESS:-$HERE/../harness/target/release/harness}
 
 if [ "${1:-}" = "--rs-only" ]; then
-    N=${2:-317695}
+    N=${2:-${FULL:?give a frame count for $MOVIE}}
     [ -s "$W/deep/sb/hash.txt" ] || { echo "no SameBoy hash yet: run deep.sh in full once" >&2; exit 1; }
     ROM=$(readlink -f "$W/deep/sb/rom.gb")
 else
     ROM=${1:?usage: deep.sh <rom.gb> <boot.bin> [frames]  |  deep.sh --rs-only [frames]}
     BOOT=${2:?usage: deep.sh <rom.gb> <boot.bin> [frames]  |  deep.sh --rs-only [frames]}
-    N=${3:-317695}
+    N=${3:-${FULL:?give a frame count for $MOVIE}}
 fi
 [ -s "$W/handoff.txt" ] || { echo "no handoff.txt: run replay.sh once" >&2; exit 1; }
 mkdir -p "$W/deep/sb" "$W/deep/pg"
@@ -41,12 +51,12 @@ ln -sf "$ROM" "$W/deep/sb/rom.gb"; ln -sf "$ROM" "$W/deep/pg/rom.gb"
 
 # The tester counts --length in seconds, and needs slack to reach the last frame.
 if [ "${1:-}" != "--rs-only" ]; then
-    ( cd "$W/deep/sb" && SB_TAS="$HERE/wr.txt" SB_HASH=1 SB_RENDER=1 \
+    ( cd "$W/deep/sb" && SB_TAS="$TAS" SB_HASH=1 SB_RENDER=1 \
         SB_BLOCK="$W/deep/sb/blocks.txt" \
         "$SB" --agb --boot "$BOOT" --length $((N / 60 + 5)) rom.gb > hash.txt 2>/dev/null ) &
     sb=$!
 fi
-( cd "$W/deep/pg" && PG_AGB=1 PG_HANDOFF="$W/handoff.txt" PG_TAS="$HERE/wr.txt" \
+( cd "$W/deep/pg" && PG_AGB=1 PG_HANDOFF="$W/handoff.txt" PG_TAS="$TAS" \
     PG_HWFRAMES="$N" PG_BLOCK="$W/deep/pg/blocks.txt" "$HARNESS" > hash.txt 2>/dev/null ) &
 pg=$!
 [ "${1:-}" = "--rs-only" ] || wait "$sb" || { echo "SameBoy failed" >&2; exit 1; }
