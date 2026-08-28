@@ -935,7 +935,11 @@ impl Gb {
                     self.lcd_first = false;
                     self.mode3_end = 0;
                 }
-                if self.ppu_dot == 6 && self.line == 153 {
+                // Not shifted, and the one place the two models genuinely differ
+                // in width: SameBoy writes the 0 twice, early and late, and only
+                // a DMG takes the early one.  So 153 stands for four dots on a
+                // DMG and six on an AGB.
+                if self.ppu_dot == (if self.agb { 8 } else { 6 }) && self.line == 153 {
                     self.io[LY] = 0;
                 }
                 let ly = self.line;
