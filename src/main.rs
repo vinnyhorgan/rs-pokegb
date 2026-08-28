@@ -1434,7 +1434,9 @@ impl ApplicationHandler for App {
                     for (dst, src) in pixels.frame_mut().as_chunks_mut::<4>().0.iter_mut().zip(&self.gb.screen) {
                         dst.copy_from_slice(&src.to_le_bytes());
                     }
-                    pixels.render().unwrap();
+                    if let Err(e) = pixels.render() {
+                        eprintln!("render: {e}");
+                    }
                     window.request_redraw();
                 }
             }
