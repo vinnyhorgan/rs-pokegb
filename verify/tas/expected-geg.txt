@@ -1,0 +1,18 @@
+-- per frame, at 0x2024: 35792 samples in common
+   F screen        35792/35792 identical
+   T vram          35792/35792 identical
+   O oam           35792/35792 identical
+   R video regs    35792/35792 identical
+   W wram          35792/35792 identical
+   P apu regs      35792/35792 identical
+   H hram          35792/35792 identical
+   I io regs       35792/35792 identical
+   L ly/stat       35792/35792 identical
+   E ie            35792/35792 identical
+   C cpu           35792/35792 identical
+   S sram          35792/35792 identical
+   M mbc           35792/35792 identical
+
+-- instruction lockstep
+3083 blocks from SameBoy, 3076 from rs-pokegb, 201588736 instructions in common
+identical over 3075 full blocks (201523200 instructions), then one side ran out 62149 into block 3075
