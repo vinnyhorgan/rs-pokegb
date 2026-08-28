@@ -411,11 +411,12 @@ fn harness_step(gb: &mut Gb) {
                     u16::from_le_bytes([gb.reg8[4], gb.reg8[5]]));
                 if want_exec {
                     let f = EXEC.as_mut().unwrap();
-                    writeln!(f, "{} {:04x} {:02x} {:04x} {:04x} {:04x} {:04x} {:04x} {} {:04x}",
-                        d, gb.pc, op, af, bc, de, hl, gb.sp, ime, gb.div()).unwrap();
+                    writeln!(f, "{} {:04x} {:02x} {:04x} {:04x} {:04x} {:04x} {:04x} {} {:04x} {:02x} {}",
+                        d, gb.pc, op, af, bc, de, hl, gb.sp, ime, gb.div(),
+                        gb.io[LY], gb.stat_mode()).unwrap();
                 }
                 if BLOCK_ARMED {
-                    let mut rec = [0u8; 20];
+                    let mut rec = [0u8; 22];
                     rec[0..4].copy_from_slice(&d.to_le_bytes());
                     rec[4..6].copy_from_slice(&gb.pc.to_le_bytes());
                     rec[6] = op;
@@ -424,6 +425,24 @@ fn harness_step(gb: &mut Gb) {
                     }
                     rec[17] = ime;
                     rec[18..20].copy_from_slice(&gb.div().to_le_bytes());
+                    // LY and the STAT mode bits, on every instruction.  The
+                    // frame and periodic samples check these too, but only
+                    // 16422 times in a run of 34.8 million instructions; the
+                    // PPU can be a dot out for a whole scanline and slip
+                    // between two samples.  Hashing them here checks them at
+                    // exactly the resolution the CPU can observe them.
+                    rec[20] = gb.io[LY];
+                    // Modes 1 and 2 only.  SameBoy renders a line in one batch
+                    // and holds STAT at mode 3 for the whole batch -- an exact
+                    // length when the line has no objects or window, a
+                    // deliberate 300-dot over-estimate when it does -- so
+                    // within a rendered line there is no dot for rs-pokegb to
+                    // agree on, and mode 0 against mode 3 is noise.  Modes 1
+                    // and 2 are outside every batch and are exact.  The frame
+                    // and periodic samples already exclude the same class via
+                    // the b flag.
+                    let m = gb.stat_mode();
+                    rec[21] = if m == 1 || m == 2 { m } else { 0xFF };
                     BLOCK_HASH = fnv_into(BLOCK_HASH, rec.into_iter());
                     BLOCK_CYCLES += d as u64;
                     BLOCK_COUNT += 1;

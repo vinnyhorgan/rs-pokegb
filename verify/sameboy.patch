@@ -201,10 +201,18 @@ index caa5451..14e1cbd 100644
                  }
                  else {
 diff --git a/Core/display.c b/Core/display.c
-index 5eff0cd..9065dab 100644
+index 5eff0cd..d8d2df3 100644
 --- a/Core/display.c
 +++ b/Core/display.c
-@@ -650,6 +650,11 @@ static void add_object_from_index(GB_gameboy_t *gb, unsigned index)
+@@ -4,7 +4,6 @@
+ #include <string.h>
+ #include <math.h>
+ #include "gb.h"
+-
+ const GB_palette_t GB_PALETTE_GREY = {{{0x00, 0x00, 0x00}, {0x55, 0x55, 0x55}, {0xAA, 0xAA, 0xAA}, {0xFF, 0xFF, 0xFF}, {0xFF, 0xFF, 0xFF}}};
+ const GB_palette_t GB_PALETTE_DMG  = {{{0x08, 0x18, 0x10}, {0x39, 0x61, 0x39}, {0x84, 0xA5, 0x63}, {0xC6, 0xDE, 0x8C}, {0xD2, 0xE6, 0xA6}}};
+ const GB_palette_t GB_PALETTE_MGB  = {{{0x07, 0x10, 0x0E}, {0x3A, 0x4C, 0x3A}, {0x81, 0x8D, 0x66}, {0xC2, 0xCE, 0x93}, {0xCF, 0xDA, 0xAC}}};
+@@ -650,6 +649,11 @@ static void add_object_from_index(GB_gameboy_t *gb, unsigned index)
      }
  }
  
@@ -216,7 +224,7 @@ index 5eff0cd..9065dab 100644
  static void render_pixel_if_possible(GB_gameboy_t *gb)
  {
      const GB_fifo_item_t *fifo_item = NULL;
-@@ -795,6 +800,9 @@ static void render_pixel_if_possible(GB_gameboy_t *gb)
+@@ -795,6 +799,9 @@ static void render_pixel_if_possible(GB_gameboy_t *gb)
          }
      }
      
@@ -226,7 +234,7 @@ index 5eff0cd..9065dab 100644
      gb->position_in_line++;
      gb->lcd_x++;
  }
-@@ -1952,6 +1960,10 @@ void GB_display_run(GB_gameboy_t *gb, unsigned cycles, bool force)
+@@ -1952,6 +1959,10 @@ void GB_display_run(GB_gameboy_t *gb, unsigned cycles, bool force)
                  while (gb->n_visible_objs != 0 &&
                         (gb->io_registers[GB_IO_LCDC] & GB_LCDC_OBJ_EN || GB_is_cgb(gb)) &&
                         gb->objects_x[gb->n_visible_objs - 1] == x_for_object_match(gb)) {
@@ -237,7 +245,7 @@ index 5eff0cd..9065dab 100644
                      
                      while (gb->fetcher_state < GB_FETCHER_GET_TILE_DATA_HIGH_T2 || fifo_size(&gb->bg_fifo) == 0) {
                          advance_fetcher_state_machine(gb, &cycles);
-@@ -2031,6 +2043,10 @@ abort_fetching_object:
+@@ -2031,6 +2042,10 @@ abort_fetching_object:
                  
                  render_pixel_if_possible(gb);
                  advance_fetcher_state_machine(gb, &cycles);
@@ -319,7 +327,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..f5ab42a 100755
+index 3519687..a55704f 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -330,7 +338,7 @@ index 3519687..f5ab42a 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,8 +124,686 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,705 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
@@ -558,7 +566,7 @@ index 3519687..f5ab42a 100755
 +        uint64_t now = GB_sb_apu_tick * 2;
 +        uint32_t d = (uint32_t)(now - last_cycle);
 +        last_cycle = now;
-+        uint8_t rec[20];
++        uint8_t rec[22];
 +        rec[0] = d; rec[1] = d >> 8; rec[2] = d >> 16; rec[3] = d >> 24;
 +        rec[4] = a; rec[5] = a >> 8; rec[6] = op;
 +        for (int i = 0; i < 5; i++) {
@@ -567,14 +575,33 @@ index 3519687..f5ab42a 100755
 +        }
 +        rec[17] = gb->ime;
 +        rec[18] = gb->div_counter; rec[19] = gb->div_counter >> 8;
++        /* LY and the STAT mode bits, on every instruction.  The frame and
++           periodic samples check these too, but only 16422 times in a run of
++           34.8 million instructions; the PPU can be a dot out for a whole
++           scanline and slip between two samples.  Hashing them here checks
++           them at exactly the resolution the CPU can observe them. */
++        rec[20] = gb->io_registers[GB_IO_LY];
++        /* Modes 1 and 2 only.  SameBoy renders a line in one batch and holds
++           STAT at mode 3 for the whole batch -- an exact length when the line
++           has no objects or window, a deliberate 300-dot over-estimate when it
++           does -- so within a rendered line there is no dot for a
++           non-batching emulator to agree on, and mode 0 against mode 3 is
++           noise.  Modes 1 and 2 are outside every batch and are exact.  The
++           frame and periodic samples already exclude the same class via the
++           b flag. */
++        {
++            uint8_t m = gb->io_registers[GB_IO_STAT] & 3;
++            rec[21] = (m == 1 || m == 2) ? m : 0xFF;
++        }
 +        if (execlog && (exec_block >= 0
 +                        ? (long)block_index >= exec_block - 1 && (long)block_index <= exec_block + 1
 +                        : (vblcount >= exec_from && (exec_to < 0 || vblcount <= exec_to))))
-+            fprintf(execlog, "%u %04x %02x %04x %04x %04x %04x %04x %d %04x\n",
++            fprintf(execlog, "%u %04x %02x %04x %04x %04x %04x %04x %d %04x %02x %u\n",
 +                    d, a, op, gb->registers[GB_REGISTER_AF],
 +                    gb->registers[GB_REGISTER_BC], gb->registers[GB_REGISTER_DE],
 +                    gb->registers[GB_REGISTER_HL], gb->registers[GB_REGISTER_SP],
-+                    (int)gb->ime, gb->div_counter);
++                    (int)gb->ime, gb->div_counter,
++                    gb->io_registers[GB_IO_LY], gb->io_registers[GB_IO_STAT] & 3);
 +        if (blocklog) {
 +            block_hash = fnv(block_hash, rec, sizeof rec);
 +            block_cycles += d;
@@ -1017,7 +1044,7 @@ index 3519687..f5ab42a 100755
      /* Detect common crashes and stop the test early */
      if (frames < test_length - 1) {
          if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
-@@ -291,7 +970,7 @@ int main(int argc, char **argv)
+@@ -291,7 +989,7 @@ int main(int argc, char **argv)
      fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
  
      if (argc == 1) {
@@ -1026,7 +1053,7 @@ index 3519687..f5ab42a 100755
  #ifndef _WIN32
                          " [--jobs number of tests to run simultaneously]"
  #endif
-@@ -306,6 +985,7 @@ int main(int argc, char **argv)
+@@ -306,6 +1004,7 @@ int main(int argc, char **argv)
  
      bool dmg = false;
      bool sgb = false;
@@ -1034,7 +1061,7 @@ index 3519687..f5ab42a 100755
      bool sav = false;
      const char *boot_rom_path = NULL;
      
-@@ -326,6 +1006,14 @@ int main(int argc, char **argv)
+@@ -326,6 +1025,14 @@ int main(int argc, char **argv)
              continue;
          }
          
@@ -1049,7 +1076,7 @@ index 3519687..f5ab42a 100755
          if (strcmp(argv[i], "--cgb") == 0) {
              fprintf(stderr, "Using CGB mode\n");
              dmg = false;
-@@ -417,6 +1105,13 @@ int main(int argc, char **argv)
+@@ -417,6 +1124,13 @@ int main(int argc, char **argv)
                  exit(1);
              }
          }
@@ -1063,7 +1090,7 @@ index 3519687..f5ab42a 100755
          else {
              GB_init(&gb, GB_MODEL_CGB_E);
              if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
-@@ -426,8 +1121,41 @@ int main(int argc, char **argv)
+@@ -426,8 +1140,41 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -1105,7 +1132,7 @@ index 3519687..f5ab42a 100755
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +1166,7 @@ int main(int argc, char **argv)
+@@ -438,6 +1185,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -1113,7 +1140,7 @@ index 3519687..f5ab42a 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,11 +1227,13 @@ int main(int argc, char **argv)
+@@ -498,11 +1246,13 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -1128,7 +1155,7 @@ index 3519687..f5ab42a 100755
              if (cycles >= 139810) { /* Approximately 1/60 a second. Intentionally not the actual length of a frame. */
                  handle_buttons(&gb);
                  cycles -= 139810;
-@@ -532,6 +1263,19 @@ int main(int argc, char **argv)
+@@ -532,6 +1282,19 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
