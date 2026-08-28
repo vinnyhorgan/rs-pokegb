@@ -1004,6 +1004,10 @@ impl Gb {
                 self.m3 = false;
                 self.wx_trig = false;
                 self.window_line = 255;
+                // The line the LCD comes back on has no OAM scan, so nothing
+                // would otherwise clear the list the scan left behind before
+                // the panel went dark.
+                self.n_objs = 0;
                 // The blank panel is still refreshed on the same cadence a drawn
                 // frame would be, so the window keeps its pace with the LCD off.
                 if self.since_present >= 70224 {
