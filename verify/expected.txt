@@ -17,7 +17,7 @@ identical over 530 full blocks (34734080 instructions), then one side ran out 34
 -- periodic instruction samples: 6922 samples in common
    H hram           6922/6922 identical
    I io regs        6922/6922 identical
-   L ly/stat        6922/6922 identical   (1195 more inside SameBoy's batched mode 3)
+   L ly/stat        6922/6922 identical   (1194 more inside SameBoy's batched mode 3)
    E ie             6922/6922 identical
    C cpu            6922/6922 identical
    M mbc            6922/6922 identical

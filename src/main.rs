@@ -259,7 +259,11 @@ impl Gb {
         {
             0
         } else if self.ppu_dot < MODE3_DOT {
-            2
+            // OAM belongs to the DMA while one is running, so the PPU is not
+            // scanning it and the mode-2 flag reads back as 0.  Only mode 2 is
+            // masked: modes 1 and 3 read normally through a DMA.  Blue starts a
+            // DMA every frame from HRAM, so this is live on every one.
+            if self.dma_dest != 0xA1 { 0 } else { 2 }
         } else if self.mode3_end == 0 || self.ppu_dot < self.mode3_end {
             3
         } else {
