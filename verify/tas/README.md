@@ -95,11 +95,13 @@ recorded. The run reaches 8 badges and ends in the Hall of Fame.
 | | |
 |---|---|
 | `bk2.py` | read the movie; `--info` for the header, otherwise emit the input script |
-| `wr.txt` | the converted script, 35,217 change-points, frame-indexed from power-on |
+| `wr.txt` | MrWint's run, 35,217 change-points, frame-indexed from power-on |
+| `geg.txt` | the Game End Glitch run, 890 change-points over 36,057 frames |
 | `gbdrv.cpp`, `build.sh` | the libgambatte driver -- the reference replay |
 | `cmp.py` | align a SameBoy trace against a Gambatte trace and report the first mismatch |
 | `transcript.py` | turn a text dump into readable dialogue |
 | `deep.sh` | the thirteen-column comparison plus the instruction lockstep over the whole movie, or `--rs-only` |
+| `expected-wr.txt`, `expected-geg.txt` | what `deep.sh` must print for each tape, diffed on a full run |
 | `gambatte.patch` | optional: logs every blit and every LCDC bit-7 change out of libgambatte |
 
 `gambatte.patch` applies to `gambatte-core` at `5a41a68` and adds no behaviour.
@@ -184,6 +186,29 @@ From there rs-pokegb replays **the whole movie**:
 
 Same final cycle count as Gambatte, which is the header's `CycleCount`; 8 badges,
 Hall of Fame. About 7 minutes.
+
+## Two tapes
+
+`MOVIE` picks the movie for both `replay.sh` and `deep.sh`, defaulting to `wr`.
+Each gets its own `run-<name>/` directory, so two tapes never overwrite each
+other's handoff, traces or hashes:
+
+```
+verify/tas/replay.sh  ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
+MOVIE=geg verify/tas/deep.sh --rs-only
+```
+
+Both movies here are AGB runs against the same boot ROM -- their headers name
+`GBC_Firmware_AGB FA5287E2...`, which is exactly `cgb_agb_boot.bin`. **Check
+that hash in a new movie's header before adding it.** A movie recorded against
+`GBC_Firmware_World` is a CGB run, not an AGB one, and rs-pokegb has no CGB
+model: it would be measured against the wrong machine and the numbers would
+mean nothing.
+
+`bk2.py` also emits `P` on a frame that pulls Power, and `gbdrv` and the
+SameBoy tester both reset on it. Neither tape here uses it.
+
+---
 
 ## The deep comparison
 

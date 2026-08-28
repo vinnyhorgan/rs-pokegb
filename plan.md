@@ -40,7 +40,12 @@ rs-pokegb and neither should be "fixed" by copying it:
   because SameBoy applies a whole `GB_apu_run` block of sweep at once and stamps
   the edge with the block's first cycle.
 
-**AGB — the MrWint movie, 317695 frames, from a `$100` handoff**
+**AGB — two movies, both from a `$100` handoff.** `MOVIE` picks between them;
+each has its own run directory and its own checked-in expected summary. Both
+are AGB runs against `cgb_agb_boot.bin` -- their headers name the same
+`GBC_Firmware_AGB` hash, which is the thing to check before adding a third.
+
+**MrWint's world record, 317695 frames**
 
 | stream | result |
 |---|---|
@@ -54,6 +59,20 @@ All thirteen columns are exact over the whole movie, screen included, and every
 one of the billion instructions under it agrees on all twelve fields: 317,695
 frames of Pokémon Blue, played to the credits, with no measurement that
 separates the two emulators.
+
+**The Game End Glitch run, 36057 frames**
+
+| stream | result |
+|---|---|
+| screen, VRAM, OAM, video regs, work RAM | 35792/35792 frames each |
+| APU regs, HRAM, IO, LY/STAT, IE, CPU, SRAM, MBC | 35792/35792 frames each |
+| instruction lockstep | 201,523,200 instructions identical |
+
+A second tape, and a very different one: it corrupts memory and jumps into it
+rather than playing the game, and it ends with an empty party and the starting
+money because it never plays. It passed on the first run, with no change to the
+emulator at all -- which is the first evidence in this project that the thing
+generalises past the one movie it was tuned on.
 
 **Open items:**
 
