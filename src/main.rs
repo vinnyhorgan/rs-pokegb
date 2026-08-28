@@ -1447,7 +1447,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let rom = fs::read("rom.gb").unwrap();
+    let rom = fs::read("rom.gb").expect("no rom.gb in the working directory");
     let sav = OpenOptions::new()
         .read(true).write(true).create(true).truncate(false)
         .open("rom.sav").unwrap();
