@@ -90,11 +90,11 @@ sub('''        self.pil = self.pil.wrapping_add(1);
         self.lcd_x += 1;''')
 
 # every LCDC bit-7 change, to line the LCD-off white flash up with SameBoy's
-sub("""                    if addr == 65344 && val & 128 != 0""",
-    """                    if addr == 65344 {
+sub("""                    if addr == 0xFF40 && val & 128 != 0""",
+    """                    if addr == 0xFF40 {
                         harness_lcdc(self, val);
                     }
-                    if addr == 65344 && val & 128 != 0""")
+                    if addr == 0xFF40 && val & 128 != 0""")
 
 
 s = ('#![allow(static_mut_refs)]\nuse std::io::Write;\n' + s

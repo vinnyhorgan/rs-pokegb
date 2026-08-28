@@ -236,7 +236,7 @@ impl Gb {
             2 | 3 => self.rom[self.rom1 + (a & 16383)],
             4 => self.video_ram[a & 8191],
             5 => self.extram[self.extrambank + (a & 8191)],
-            7 if addr >= 65024 => self.io[a & 511],
+            7 if addr >= 0xFE00 => self.io[a & 511],
             _ => self.work_ram[a & 8191],
         }
     }
@@ -401,13 +401,13 @@ impl Gb {
                 self.extram[a]
             }
 
-            7 if addr >= 65024 => {
+            7 if addr >= 0xFE00 => {
                 // The access lands on this memory cycle, so let the PPU catch up to
                 // just before it; a read sees that moment, and the rest of the cycle
                 // runs with whatever a write left behind.
                 self.ppu_run(self.cycles.wrapping_sub(4));
 
-                if (65296..=65343).contains(&addr) {
+                if (0xFF10..=0xFF3F).contains(&addr) {
                     // FF10-FF3F belong to the APU
                     if write {
                         self.apu_write(addr, val);
@@ -416,13 +416,13 @@ impl Gb {
                 }
 
                 if write {
-                    if addr == 65350 {
+                    if addr == 0xFF46 {
                         // One idle cycle, then a byte a cycle; 0xA1 means done.
                         self.dma_dest = 0xFF;
                         self.dma_src = (val as u16) << 8;
                         self.dma_acc = 0;
                     }
-                    if addr == 65344 && val & 128 != 0 && self.io[LCDC] & 128 == 0 {
+                    if addr == 0xFF40 && val & 128 != 0 && self.io[LCDC] & 128 == 0 {
                         // Switching the LCD back on: the panel stays blank for the
                         // first frame the PPU draws.  If the off period ran past a
                         // frame boundary the screen owes one blank frame first.
@@ -432,14 +432,14 @@ impl Gb {
                         self.blank_frame = true;
                         self.lcd_first = true;
                     }
-                    if (65351..=65353).contains(&addr) && !self.agb {
+                    if (0xFF47..=0xFF49).contains(&addr) && !self.agb {
                         // On a DMG a palette write reaches the LCD a dot before it
                         // reaches the register, so one pixel is drawn with the two
                         // values OR'd.  A CGB writes it once, and a dot earlier.
                         self.io[a & 511] |= val;
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
-                    if addr == 65280 {
+                    if addr == 0xFF00 {
                         if (self.io[JOYP] ^ val) & 0x30 != 0 {
                             if !self.agb {
                                 if self.joyp_delay != 0 {
@@ -465,13 +465,13 @@ impl Gb {
                     // WX is one of the registers the CPU wins outright when it
                     // writes into a cycle the LCD is reading: the CPU's value
                     // lands, and it lands three dots later than any other write.
-                    if addr == 65355 && self.agb {
+                    if addr == 0xFF4B && self.agb {
                         self.ppu_run(self.cycles.wrapping_sub(1));
                     }
                     self.io[a & 511] = val;
                 }
 
-                if addr == 65280 {
+                if addr == 0xFF00 {
                     // Mid-switch the matrix reads as if both lines were wired,
                     // but the two select bits already read back as written.
                     if self.joyp_delay != 0 {
@@ -479,7 +479,7 @@ impl Gb {
                     }
                     return self.io[JOYP];
                 }
-                if addr == 65345 {
+                if addr == 0xFF41 {
                     return self.stat_mode();
                 }
                 self.io[a & 511]
@@ -1297,9 +1297,9 @@ impl Gb {
                     let addr = if opcode & 8 != 0 {
                         self.fetch16()
                     } else if opcode & 2 != 0 {
-                        65280 + self.reg8[0] as u16
+                        0xFF00 + self.reg8[0] as u16
                     } else {
-                        65280 + self.fetch8() as u16
+                        0xFF00 + self.fetch8() as u16
                     };
                     let v = self.mem8(addr, self.reg8[A], !load);
                     if load {
