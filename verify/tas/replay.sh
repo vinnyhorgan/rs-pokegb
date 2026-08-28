@@ -1,7 +1,13 @@
 #!/bin/sh
-# Replay the MrWint movie under all three emulators and diff them.
+# Replay a movie under all three emulators and diff them.
 #
 #   replay.sh <rom.gb> <cgb_agb_boot.bin> [frames]
+#   MOVIE=geg replay.sh <rom.gb> <cgb_agb_boot.bin>
+#
+# MOVIE names a script in this directory (default "wr", the MrWint run) and
+# picks its own run/ directory, so two movies do not overwrite each other's
+# handoff or traces.  Both must be AGB movies recorded against the same boot
+# ROM: check the header's GBC_Firmware_AGB hash before adding one.
 #
 # Gambatte is the reference: it is the core the movie was recorded on, and the
 # whole run reproduces cycle-exactly against the header's CycleCount.
@@ -10,28 +16,40 @@ fail=0
 here=$(cd "$(dirname "$0")" && pwd)
 ROM=${1:?usage: replay.sh <rom.gb> <boot.bin> [frames]}
 BOOT=${2:?usage: replay.sh <rom.gb> <boot.bin> [frames]}
-N=${3:-317695}
+MOVIE=${MOVIE:-wr}
+TAS=$here/$MOVIE.txt
+[ -f "$TAS" ] || { echo "no such movie script: $TAS" >&2; exit 1; }
+N=${3:-}
+if [ -z "$N" ]; then
+    case "$MOVIE" in
+        wr)  N=317695 ;;
+        geg) N=36057 ;;
+        *)   echo "give a frame count for $MOVIE" >&2; exit 1 ;;
+    esac
+fi
 SB=${SAMEBOY:-$here/../../../SameBoy/build/bin/tester/sameboy_tester}
 HARNESS=${HARNESS:-$here/../harness/target/release/harness}
 W=$here/run
+[ "$MOVIE" = wr ] || W=$here/run-$MOVIE
+rm -rf "$W/sav"
 mkdir -p "$W/sav" "$W/pg"
 
 echo "== gambatte (reference)"
 "$here/gbdrv" --rom "$ROM" --bios "$BOOT" --savedir "$W/sav" \
-              --tas "$here/wr.txt" --length "$N" --trace "$W/gb.txt" || exit 1
+              --tas "$TAS" --length "$N" --trace "$W/gb.txt" || exit 1
 
 echo "== sameboy"
-( cd "$here" && SB_TAS=wr.txt SB_TRACE="$W/sb.txt" SB_TRACE_EVERY=1 \
+( cd "$here" && SB_TAS="$TAS" SB_TRACE="$W/sb.txt" SB_TRACE_EVERY=1 \
     "$SB" --agb --boot "$BOOT" --length $((N / 60 + 5)) "$ROM" >/dev/null 2>&1 ) || exit 1
 python3 "$here/cmp.py" "$W/gb.txt" "$W/sb.txt" || fail=1
 
 echo "== rs-pokegb"
 # It has no boot ROM and cannot run the AGB firmware, so it starts from the
 # machine SameBoy hands it at the game's first v-blank.
-( cd "$here" && SB_TAS=wr.txt SB_HANDOFF="$W/handoff.txt" SB_HANDOFF_AT=0x100 \
+( cd "$here" && SB_TAS="$TAS" SB_HANDOFF="$W/handoff.txt" SB_HANDOFF_AT=0x100 \
     "$SB" --agb --boot "$BOOT" --length 12 "$ROM" >/dev/null 2>&1 ) || exit 1
 ln -sf "$ROM" "$W/pg/rom.gb"
-( cd "$W/pg" && PG_AGB=1 PG_HANDOFF=../handoff.txt PG_TAS="$here/wr.txt" \
+( cd "$W/pg" && PG_AGB=1 PG_HANDOFF=../handoff.txt PG_TAS="$TAS" \
     PG_TRACE=pg.txt PG_HWFRAMES="$N" "$HARNESS" >/dev/null 2>&1 ) || exit 1
 python3 - "$W/gb.txt" "$W/pg/pg.txt" <<'PY'
 import sys
