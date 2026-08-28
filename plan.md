@@ -584,6 +584,23 @@ registers, no link cable. Blue reaches none of it, and adding any of it to chase
 a test ROM is out of scope. The single exception is §3.2(b), and only if §3.2(a)
 demonstrably cannot close the gap.
 
+Five more divergences from SameBoy are real in the source and unreachable in the
+game. Each was checked in `pokered`, which is the authority on what Blue
+executes; none is worth code, and none should be "found" again:
+
+| divergence | why Blue cannot see it |
+|---|---|
+| `FF0F` reads do not OR `0xE0` | Blue only ever *writes* `rIF` — `init.asm` twice, `lcd.asm` once. It never reads it |
+| `RST` is silently a NOP | the only `rst $38` in the game is the unused vector padding in `home/header.asm` |
+| `0x08` (`LD (a16),SP`) and `0xE8` (`ADD SP,e8`) are NOPs | neither mnemonic appears anywhere in the disassembly |
+| `HALT` with `IME=0` would never wake | the game's one `halt` is `DelayFrame` (`home/vblank.asm`), which waits on v-blank with interrupts enabled |
+| the MBC RAM-enable register is ignored | SRAM is simply always enabled; the `S` column is identical over both tapes, 9500 and 314721 frames |
+
+The same goes for the write-conflict timings, the AGB `fetcher_y` cache and
+`LCD_START_DOT`: they are modelled one way here and another in SameBoy in
+places, and the screen, the LCD transitions and now a billion instructions of
+lockstep all agree regardless. They are settled, not open.
+
 ---
 
 ## 10. Traps, paid for already
