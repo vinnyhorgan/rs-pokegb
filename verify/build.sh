@@ -12,3 +12,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 python3 "$HERE/mkharness.py" >/dev/null || { echo "mkharness.py failed" >&2; exit 1; }
 ( cd "$HERE/harness" && cargo build --release >/tmp/rs-pokegb-build.log 2>&1 ) || {
     echo "harness build failed:" >&2; tail -20 /tmp/rs-pokegb-build.log >&2; exit 1; }
+
+# The harness is a slice of src/main.rs: mkharness.py keeps the emulator and
+# drops the window, the input handling and the frame loop that drive it.  Those
+# lines are not measured by anything here and cannot be -- but if they are never
+# compiled either, a rename in the emulator can break the actual program while
+# every tape still passes.  Build it too.
+( cd "$HERE/.." && cargo build --release >/tmp/rs-pokegb-bin.log 2>&1 ) || {
+    echo "rs-pokegb build failed:" >&2; tail -20 /tmp/rs-pokegb-bin.log >&2; exit 1; }
