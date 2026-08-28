@@ -541,6 +541,14 @@ even under `PG_AGB=1`, so over the movie it is emulating a different machine
 than the reference — harmless only because Blue never reads back an APU
 register, so no APU state can reach the game.
 
+A third was of the same kind and is now closed: the comparison looked at LY and
+the STAT mode 16,422 times in a 34.8-million-instruction run, and once a frame
+over the movie, so anything wrong only between two samples was structurally
+safe. §4.2 has the four faults that were hiding there and what it took to see
+them. The lesson generalises past LY: a column that samples is blind in
+proportion to how rarely it looks, and the fix is to hash the field on every
+instruction rather than to sample it harder.
+
 If the goal is later restated as "match hardware", the additional work is a
 different project: Blargg and mooneye-gb test ROMs (most of which rs-pokegb
 cannot run, since it has no timer, serial or STAT interrupt), and ideally a

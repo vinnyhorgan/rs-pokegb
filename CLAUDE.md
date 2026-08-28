@@ -30,8 +30,8 @@ report prettier, and the comparison scripts already account for them.
 verify/build.sh                                     regenerate + build harness
 verify/quick.sh                                     DMG, rs side only     ~25 s
 verify/run.sh ~/blue/SameBoy                        DMG, everything      ~7 min
-verify/tas/deep.sh --rs-only 42000                  AGB, 13 columns      ~70 s
-verify/tas/deep.sh --rs-only                        AGB, whole movie     ~9 min
+verify/tas/deep.sh --rs-only 42000                  AGB, 13 cols + lockstep  ~70 s
+verify/tas/deep.sh --rs-only                        AGB, whole movie      ~9 min
 verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   ~16 min
 verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin  ~25 min
 ```
@@ -95,10 +95,25 @@ from `src/main.rs`; the pairs write the same format so their outputs diff.
 
 | pair | dumps |
 |---|---|
-| `SB_EXEC` / `PG_EXEC` | one line per instruction: `cycle pc div` |
+| `SB_EXEC` / `PG_EXEC` | one line per instruction: `cycle pc op af bc de hl sp ime div ly mode` |
+| `SB_BLOCK` / `PG_BLOCK` | the same record, hashed per 65536 instructions — the cheap full-run lockstep |
 | `SB_HASH` / `PG_HWFRAMES` | the thirteen-column frame hash |
 | `SB_SDUMP` / `PG_SDUMP` | one byte per pixel, one file per frame |
 | `SB_PXLOG` / `PG_PXLOG` | `frame:line:path` — one line per **dot** of one scanline: fetcher state, FIFO depth, `position_in_line`, `lcd_x`, window registers |
+
+The block record carries LY and the STAT mode, so a PPU register that is right
+at every frame sample and wrong between them fails the lockstep instead of
+passing silently — which is how the four faults in `plan.md` §4.2 were found.
+The mode is hashed only when it is 1 or 2: SameBoy batches a whole rendered line
+and holds STAT at mode 3 for all of it, so mode 0 against mode 3 inside a drawn
+line is noise, not a difference.
+
+**The dot a PPU register lands on is not derivable by reading SameBoy's
+`GB_SLEEP`s.** `cycles_for_line` is reset in about a dozen places and the AGB
+handoff rotates `ppu_dot` against it. Sweep the dot and read the block hash.
+Note that a one-dot move can measure as a no-op, because no instruction boundary
+need fall in the one-dot window it opens; that is not evidence the dot was
+right.
 
 Pixel-level faults are invisible to hashes and obvious in a `PXLOG` diff. The
 last 29 wrong frames in the movie were closed by pasting two of them side by
