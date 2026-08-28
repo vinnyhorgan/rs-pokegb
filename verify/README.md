@@ -26,8 +26,15 @@ Two tapes:
   and ten LCD-off periods.
 
 **Instruction lockstep.** Both emulators roll an FNV hash over the full record
-`(delta cycle, PC, opcode, AF, BC, DE, HL, SP, IME, DIV)` of every instruction
-and emit one line per 65,536 of them. That is 530 lines rather than 80 GB of
+`(delta cycle, PC, opcode, AF, BC, DE, HL, SP, IME, DIV, LY, STAT mode)` of
+every instruction and emit one line per 65,536 of them.
+
+LY and the STAT mode are in that record because the columns below sample them
+16,422 times in a 34.8-million-instruction run, and a PPU register that is wrong
+only between two samples passes all of them. The mode is folded to a sentinel
+unless it is 1 or 2: SameBoy renders a line with objects or a window in one
+batch and holds STAT at mode 3 for the whole of it, so mode 0 against mode 3
+inside a drawn line is noise. Modes 1 and 2 fall outside every batch. That is 530 lines rather than 80 GB of
 text, and it is the only stream that can see a divergence which heals before the
 next sample. The cycle is a delta so the two streams do not have to share an
 origin: SameBoy runs a boot ROM first, and both arm at the first instruction at
@@ -104,7 +111,7 @@ identical over 530 full blocks (34734080 instructions), then one side ran out
    I io regs  L ly/stat  E ie  C cpu  S sram  M mbc      all 9500/9500
 -- periodic instruction samples: 6922 samples in common
    H I L E C M W T O                                     all 6922/6922
-   L ly/stat  (1195 more inside SameBoy's batched mode 3)
+   L ly/stat  (1194 more inside SameBoy's batched mode 3)
 
 == cycle-stamped APU events
 1532747 of the 1532747 overlapping events are identical in kind, channel, value
@@ -127,7 +134,7 @@ line reading "identical".
 Two measurements are not identical, and neither is an emulation difference.
 Both are places where the reference deliberately stops being cycle-exact.
 
-* **1195 STAT samples inside SameBoy's batched mode 3.** `mode3_batching_length`
+* **1194 STAT samples inside SameBoy's batched mode 3.** `mode3_batching_length`
   in `Core/display.c` renders a whole scanline in one step whenever the line has
   objects or a window on it *and* the h-blank STAT interrupt is off -- and then
   leaves `STAT` reading mode 3 for a flat 300 dots, "a bit more than the maximum
