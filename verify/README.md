@@ -65,6 +65,19 @@ every change to a channel's DAC input (`S`), every CPU write to an APU register
 NR43's LFSR glitch together with the LFSR (`N`). This is the digital half of the
 APU — what the four DACs are fed, and when. It is compared tick for tick.
 
+**The colour the shade hashes cannot see.** Every screen comparison above
+reduces a pixel to one of four DMG shades before hashing it, because the two
+emulators render different palettes and the AGB boot ROM tints SameBoy's. That
+means *which* colour rs-pokegb drew is not in any hash: `PALETTE`'s background
+half and its sprite half collapse to the same four shades by construction. A
+real bug lived in that gap -- OBP1 sprites drawn from the background ramp,
+through the whole movie, without moving a single hash. So the harness also rolls
+an FNV over the raw RGBA of every frame and prints one number, which is checked
+into `expected.txt`. It cannot be compared to SameBoy; it is a golden
+self-comparison, and any change to what rs-pokegb puts on screen moves it.
+Reintroducing that bug moves it from `517cfec81856ce50` to `fb83d163c4660c88`
+while `F screen` still reads 9500/9500 identical.
+
 **The white flashes.** Pokémon turns the LCD off while it builds a map, and a
 DMG's panel is blank -- white -- for as long as it stays off. The frame hashes
 cannot see any of that: they are taken inside the game's v-blank handler, which

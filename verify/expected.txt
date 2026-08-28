@@ -28,6 +28,7 @@ aligned after 3123 SameBoy boot events; 1573437 SameBoy / 1532747 rs-pokegb even
 1532747 of the 1532747 overlapping events are identical in kind, channel and value
 1532745 of those land on the same APU tick; other deltas [(-1, 2)]
    (2 one tick early, inside SameBoy's per-block sweep step)
+9500 frames of rgba, hash 517cfec81856ce50
 20 of the 20 LCD on/off transitions land on the same tick, 10 complete off periods
    blank for 11.11 frames  ( 186.0 ms)
    blank for  3.54 frames  (  59.2 ms)

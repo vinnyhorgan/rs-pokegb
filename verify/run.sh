@@ -53,7 +53,7 @@ echo "== rs-pokegb, $FRAMES frames"
 ( cd "$WORK/rs" && PG_HANDOFF="$WORK/sb/handoff.txt" \
     PG_SAMPLE=5000 PG_BLOCK="$WORK/rs/blocks.txt" \
     PG_SCRIPT="$HERE/walk.txt" PG_FRAMES="$FRAMES" PG_APU="$WORK/rs/apu.log" \
-    PG_LCD="$WORK/rs/lcd.log" \
+    PG_LCD="$WORK/rs/lcd.log" PG_RGBA="$WORK/rs/rgba.txt" \
     "$HERE/harness/target/release/harness" > state.txt 2>/dev/null )
 
 echo
@@ -65,6 +65,9 @@ step python3 "$HERE/compare_state.py" "$WORK/sb/state.txt" "$WORK/rs/state.txt"
 echo
 echo "== cycle-stamped APU events"
 step python3 "$HERE/compare_apu.py" "$WORK/sb/apu.log" "$WORK/rs/apu.log"
+echo
+echo "== the colour the shade hashes cannot see"
+step cat "$WORK/rs/rgba.txt"
 echo
 echo "== the white flashes the frame hashes cannot see"
 step python3 "$HERE/compare_lcd.py" "$WORK/sb/lcd.log" "$WORK/rs/lcd.log"

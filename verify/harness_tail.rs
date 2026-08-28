@@ -7,6 +7,15 @@
 // ---------------------------------------------------------------------------
 
 static mut FRAME: i64 = 0;
+// A rolling hash of the raw RGBA the panel was actually given.  The shade
+// reduction below throws colour away before it is hashed -- deliberately, since
+// SameBoy renders its own palette and the AGB boot ROM tints it -- so nothing in
+// the two-emulator comparison can see which of PALETTE's two ramps a pixel came
+// from.  This is a golden self-comparison instead: the number is checked in, and
+// any change to what rs-pokegb puts on screen moves it.
+static mut RGBA_HASH: u64 = FNV0;
+static mut RGBA_FRAMES: i64 = 0;
+static mut RGBA_ON: bool = false;
 static mut NEXT: i64 = 1 << 40;
 static mut LIMIT: i64 = 1 << 40;
 static mut IDX: usize = 0;
@@ -109,6 +118,10 @@ fn harness_finish() -> ! {
             if let Some(f) = f { f.flush().unwrap(); }
         }
         if let Some(f) = &mut OUT { f.flush().unwrap(); }
+        if let Ok(path) = std::env::var("PG_RGBA") {
+            std::fs::write(path, format!("{} frames of rgba, hash {:016x}\n",
+                RGBA_FRAMES, RGBA_HASH)).unwrap();
+        }
     }
     std::process::exit(0)
 }
@@ -451,6 +464,14 @@ fn harness_step(gb: &mut Gb) {
             else if r + g + bl > 330 { 1 } else { 2 }
         };
         let sh = fnv(gb.screen.iter().map(|p| shade(*p)));
+        if RGBA_ON {
+            let mut h = RGBA_HASH;
+            for p in gb.screen.iter() {
+                h = (h ^ *p as u64).wrapping_mul(1099511628211);
+            }
+            RGBA_HASH = h;
+            RGBA_FRAMES += 1;
+        }
         if let Ok(w) = std::env::var("PG_SDUMP") {
             let lo: i64 = w.parse().unwrap();
             let hi: i64 = std::env::var("PG_SDUMP_TO").ok()
@@ -525,6 +546,7 @@ fn main() {
             if !SCRIPT.is_empty() { NEXT = SCRIPT[0].0.parse().unwrap(); }
         }
         if let Ok(f) = std::env::var("PG_FRAMES") { LIMIT = f.parse().unwrap(); }
+        RGBA_ON = std::env::var("PG_RGBA").is_ok();
         if let Ok(f) = std::env::var("PG_SAMPLE") { SAMPLE_EVERY = f.parse().unwrap(); }
         if let Ok(d) = std::env::var("PG_DUMP") {
             DUMP = d.split(',').map(|v| v.parse().unwrap()).collect();
