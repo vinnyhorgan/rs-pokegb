@@ -751,8 +751,15 @@ impl Gb {
         if draw_obj {
             colour = it & 3;
         }
+        // `pidx` picks the register -- BGP, OBP0 or OBP1 -- but only two ramps
+        // exist, and both object palettes take the sprite one.  SameBoy fills
+        // object_palettes_rgb[0..3] and [4..7] with the same four object
+        // colours and indexes palette * 4 + pixel; folding OBP1 back onto the
+        // background ramp, as `+ pidx * 4 & 7` did, drew every ledge, Cut and
+        // heal sprite in the background's colours.
+        let shade = (self.io[BGP + pidx] >> (2 * colour)) as usize % 4;
         self.frame_buffer[self.line as usize * 160 + self.lcd_x as usize] =
-            PALETTE[((self.io[BGP + pidx] >> (2 * colour)) as usize % 4 + pidx * 4) & 7];
+            PALETTE[shade + if pidx == 0 { 0 } else { 4 }];
         self.pil = self.pil.wrapping_add(1);
         self.lcd_x += 1;
     }
