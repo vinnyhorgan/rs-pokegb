@@ -20,7 +20,7 @@ is one command and returns non-zero on any difference. It passes.
 
 | stream | result |
 |---|---|
-| instruction lockstep | 34,734,080 instructions identical: cycle, PC, opcode, AF BC DE HL SP, IME, DIV |
+| instruction lockstep | 34,734,080 instructions identical: cycle, PC, opcode, AF BC DE HL SP, IME, DIV, LY, STAT mode |
 | per frame at `$2024`, 13 columns | 9500/9500 each |
 | every 5000 instructions, 9 columns | 6922/6922 each |
 | APU events | 1532747/1532747 identical; 1532745 on the same tick |
@@ -48,8 +48,10 @@ rs-pokegb and neither should be "fixed" by copying it:
 | VRAM, OAM, video regs, work RAM | 314721/314721 frames each |
 | APU regs, HRAM, IO, LY/STAT, IE, CPU, SRAM, MBC | 314721/314721 frames each |
 | screen | 314721/314721 frames |
+| instruction lockstep | 1,050,214,400 instructions identical, same fields as the DMG tape |
 
-All thirteen columns are exact over the whole movie, screen included: 317,695
+All thirteen columns are exact over the whole movie, screen included, and every
+one of the billion instructions under it agrees on all twelve fields: 317,695
 frames of Pokémon Blue, played to the credits, with no measurement that
 separates the two emulators.
 
@@ -70,6 +72,7 @@ separates the two emulators.
 | E | TAS APU frames from 312 | the handoff now carries the APU's own state, not just its registers (§3.1) |
 | F | TAS screen frames 1–2 | the handoff carries the frame SameBoy *blits*, not the one it last drew (§4) |
 | — | TAS MBC frames | the RAM bank register is three bits wide and masked `& 3`; Blue writes 40, 88 and 136 through it, and every one selects bank 0 |
+| — | LY and the STAT mode between samples | four faults, §4.2; found by hashing both on every instruction instead of 16422 times a run |
 
 ---
 
@@ -385,6 +388,55 @@ Against the fetcher of §4:
 |---|---|
 | re-running the WY comparison on every WY or LCDC write | **catastrophic**: 15976 of the first 41583 AGB frames wrong, from frame 450 on. SameBoy's `wy_check` is scheduled to an 8-dot boundary and compares against `ly_for_comparison`; an immediate comparison is not an approximation of it. Measured on DMG only, where it was a no-op, and nearly shipped — always measure both tapes |
 | WX at `cycles - 3` (SameBoy's `WRITE_CPU`, translated literally) | leaves all 29 frames; `- 2` leaves one; `- 1` leaves none |
+
+### 4.2 LY and the STAT mode, at instruction resolution
+
+The thirteen-column hash checks LY and STAT once a frame, and the periodic
+sample checks them every 5000 instructions: 16,422 looks in a 34.8-million
+instruction DMG run, and one look per frame in a 1.05-billion instruction movie.
+A register that is wrong only *between* two samples is invisible to that, and LY
+is wrong between samples for a living — it changes 154 times a frame and is only
+ever read a few of them.
+
+Putting LY and the STAT mode into the per-instruction block record closed that.
+It costs two bytes a record and found four faults, none of which any per-frame
+measurement could see. Three are AGB-only, which is why the DMG tape had been
+clean through all of them.
+
+**STAT read mode 2 during an OAM DMA.** OAM belongs to the DMA while one runs,
+so the PPU is not scanning it and the mode-2 flag reads back as 0
+(`GB_STAT_update`, `Core/display.c`). rs-pokegb reported a plain mode 2. Blue
+starts a DMA from HRAM every frame, so this was live on every frame of both
+tapes; it was invisible because the frame sample is taken at `$2024`, and the
+DMA has always finished by then. First fault the new hash found, DMG block 2.
+
+**LY reached the register two dots late on AGB.** Only the register: `self.line`
+still turns over at `LY_DOT`, so no mode boundary and no pixel moved. Two dots
+is nothing to a frame hash and the movie steps through it once a scanline.
+
+**Line 153 held LY for four dots on AGB, where it should hold six.** SameBoy
+writes the 0 twice — `GB_SLEEP(display, 14, model > CGB_C ? 2 : 4)` then
+`GB_SLEEP(display, 15, model > CGB_C ? 4 : 2)` — and only a DMG takes the early
+one. Both models reach the late write at the same dot; the DMG just left
+earlier.
+
+**Line 0 read mode 0 on AGB, where a CGB-family part reads mode 1.** Line 0 is
+the one line SameBoy does not clear the mode bits on — `if (gb->current_line !=
+0) { ... STAT &= ~3; }`, with the DMG handled by the `else if (!GB_is_cgb(gb))`
+beside it — so v-blank's mode 1 stands until the OAM scan replaces it with mode
+2.
+
+Two lessons worth more than the four fixes. **The dot a register lands on is not
+derivable by counting `GB_SLEEP`s**: `cycles_for_line` is reset and adjusted in
+about a dozen places, and rs-pokegb's `ppu_dot` is rotated against SameBoy's on
+the AGB path by the handoff. Every one of these was settled by sweeping the dot
+and reading the block hash, and the two that were *reasoned* to a dot were both
+wrong by two. **And a one-dot change can measure as a no-op**: the first attempt
+moved the v-blank LY write by one dot and nothing changed, because no
+instruction boundary fell inside the one-dot window it opened. That is not
+evidence the dot was right.
+
+---
 
 ## 5. The remaining known divergences (items B, C) — **both closed**
 
