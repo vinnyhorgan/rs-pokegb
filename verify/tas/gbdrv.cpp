@@ -1,10 +1,15 @@
 /* Replay a converted .bk2 script under libgambatte (the gambatte-speedrun core
    BizHawk uses), and log the same per-frame state the SameBoy tester logs.
 
-   The movie's SyncSettings say ConsoleMode 3 (GBA) with EnableBIOS, so the
+   The MrWint and GEG movies say ConsoleMode 3 (GBA) with EnableBIOS, so the
    flags are CGB_MODE|GBA_FLAG and a real boot ROM is loaded.  One video frame
    from runFor() is one BizHawk frame -- that is exactly what
-   EqualLengthFrames=false means. */
+   EqualLengthFrames=false means.
+
+   --cgb drops GBA_FLAG, for a movie whose header names GBC_Firmware_World
+   rather than GBC_Firmware_AGB.  The boot ROM has to match: gambatte patches
+   the CGB BIOS into the AGB one when GBA_FLAG is set, so passing the wrong
+   pair silently runs a different machine than the movie was recorded on. */
 #include <gambatte.h>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +64,7 @@ static char pkchar(unsigned char t)
 
 int main(int argc, char **argv)
 {
+    bool agb = true;
     const char *rom = 0, *bios = 0, *script = 0, *tracepath = 0, *textpath = 0, *savedir = 0;
     long length = 4000, trace_every = 1, text_every = 0, offset = 0;
     for (int i = 1; i < argc; i++) {
@@ -72,6 +78,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--text-every")) text_every = atol(argv[++i]);
         else if (!strcmp(argv[i], "--savedir")) savedir = argv[++i];
         else if (!strcmp(argv[i], "--offset")) offset = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--cgb")) agb = false;
     }
     if (!rom) { fprintf(stderr, "usage: gbdrv --rom r.gb --bios b.bin --tas wr.txt\n"); return 1; }
 
@@ -81,7 +88,8 @@ int main(int argc, char **argv)
        ROM, and the main menu gains a CONTINUE entry the movie never expects. */
     if (savedir) gb.setSaveDir(savedir);
     if (bios && gb.loadBios(bios) != 0) { fprintf(stderr, "bios load failed\n"); return 1; }
-    unsigned flags = gambatte::GB::CGB_MODE | gambatte::GB::GBA_FLAG;
+    unsigned flags = gambatte::GB::CGB_MODE;
+    if (agb) flags |= gambatte::GB::GBA_FLAG;
     if (!bios) flags |= gambatte::GB::NO_BIOS;
     flags |= gambatte::GB::READONLY_SAV;
     if (gb.load(rom, flags) != 0) { fprintf(stderr, "rom load failed\n"); return 1; }
@@ -102,11 +110,21 @@ int main(int argc, char **argv)
     static gambatte::uint_least32_t audio[35112 + 2064];
     unsigned long long cycles = 0;
 
+    /* A reset re-runs the boot ROM, and load() stalls the CPU for exactly as
+       long as that takes: 485808 samples for a GBA switching to CGB mode, and
+       nothing at all otherwise.  Mirror it, or the machine comes back up on the
+       wrong cycle and everything after the reset is a different run. */
+    std::size_t const reset_stall = (agb && bios) ? 485808 : 0;
+
     for (long frame = 0; frame < length; frame++) {
+        bool reset_now = false;
         while (tas && frame >= tas_frame) {
             cur_keys = parse_keys(tas_keys);
+            /* "P" is Power: a hard reset on this frame.  parse_keys ignores it. */
+            if (strchr(tas_keys, 'P')) reset_now = true;
             if (fscanf(tas, "%ld %63s", &tas_frame, tas_keys) != 2) tas_frame = 1L << 40; else tas_frame += offset;
         }
+        if (reset_now) gb.reset(reset_stall);
         /* One runFor per frame, capped at a frame's worth of samples -- this is
            what BizHawk does with EqualLengthFrames=false.  runFor returns early
            when a video frame completes, and `samples` comes back as the number
