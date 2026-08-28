@@ -912,17 +912,27 @@ impl Gb {
                     self.ppu_dot = 0;
                 }
                 self.ppu_dot += 1;
-                // The last line puts its own number in LY for four dots and then
-                // reads as line 0 for the remaining 450.
-                if self.ppu_dot == 2 && self.line == 152 {
+                // LY reaches the CPU two dots earlier on AGB than on DMG.  Only
+                // the register moves: self.line still turns over at LY_DOT, so
+                // every mode boundary and every pixel stays where it was.  Two
+                // dots is far too little for a frame hash to see, and the movie
+                // steps through it once a line.
+                let sh = if self.agb { 2 } else { 0 };
+                let dot = |d: u16| if d > sh { d - sh } else { d + 456 - sh };
+                // The last line puts its own number in LY for a few dots and then
+                // reads as line 0 for the rest of it.
+                if self.ppu_dot == dot(2) && self.line == 152 {
                     self.io[LY] = 153;
+                }
+                if self.ppu_dot == dot(LY_DOT) {
+                    let next = (self.line + 1) % 154;
+                    if next != 153 {
+                        self.io[LY] = next;
+                    }
                 }
                 if self.ppu_dot == LY_DOT {
                     self.line = (self.line + 1) % 154;
                     self.lcd_first = false;
-                    if self.line != 153 {
-                        self.io[LY] = self.line;
-                    }
                     self.mode3_end = 0;
                 }
                 if self.ppu_dot == 6 && self.line == 153 {
