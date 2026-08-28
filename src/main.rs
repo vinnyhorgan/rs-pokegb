@@ -250,6 +250,11 @@ impl Gb {
             0
         } else if self.line > 144 || (self.line == 144 && self.ppu_dot >= VBLANK_DOT) {
             1
+        } else if self.agb && self.line == 0 && self.ppu_dot < MODE2_DOT {
+            // Line 0 is the one line a CGB-family part does not clear the mode
+            // bits on, so v-blank's mode 1 stands until the OAM scan replaces it
+            // with mode 2.  A DMG clears them and reads 0 here.
+            1
         } else if self.ppu_dot < MODE2_DOT
             || self.line > 143
             // The line the LCD came back on has no OAM scan: it reports mode 0
