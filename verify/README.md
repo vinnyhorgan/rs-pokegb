@@ -212,7 +212,7 @@ not emulation of the Game Boy, and a `rand()` cannot be matched.
   and then stopped: what a mid-line write does to the picture depends on which
   state the fetcher is in and how full the pixel FIFO is, and a loop over pixels
   has neither. The renderer is now SameBoy's machine -- a seven-state fetcher
-  feeding a 16-deep background FIFO, an object FIFO overlaid on it, and one dot
+  feeding an eight-pixel background FIFO, an object FIFO overlaid on it, and one dot
   per step that renders a pixel if it can and then advances the fetcher. The
   8-pixel junk row, the fractional-scroll discards, the object fetch's stall and
   the window's FIFO flush all fall out of it. `plan.md` §4 has the measurements.
