@@ -39,10 +39,20 @@ const REG8_GROUP: [usize; 8] = [1, 0, 3, 2, 5, 4, 6, 7];
 const F: usize = 6;
 const A: usize = 7;
 
-// io covers FE00-FFFF
+// io covers FE00-FFFF, so an index is its address minus FE00.
+const JOYP: usize = 256;
+// DIV is the 16-bit T-cycle counter; FF04 is its high byte, and FF03 -- which
+// the hardware does not expose -- holds the low one.
+const DIV16: usize = 259;
 const IF: usize = 271;
 const LCDC: usize = 320;
+const SCY: usize = 322;
+const SCX: usize = 323;
 const LY: usize = 324;
+// BGP, then OBP0 and OBP1 at BGP + 1 and BGP + 2
+const BGP: usize = 327;
+const WY: usize = 330;
+const WX: usize = 331;
 const IE: usize = 511;
 
 struct Gb {
@@ -210,11 +220,11 @@ impl Gb {
 
     // DIV is the 16-bit T-cycle counter at io[259..261]; FF04 reads its high byte.
     fn div(&self) -> u16 {
-        u16::from_le_bytes([self.io[259], self.io[260]])
+        u16::from_le_bytes([self.io[DIV16], self.io[DIV16 + 1]])
     }
 
     fn set_div(&mut self, v: u16) {
-        [self.io[259], self.io[260]] = v.to_le_bytes();
+        [self.io[DIV16], self.io[DIV16 + 1]] = v.to_le_bytes();
     }
 
     // A read with no side effects at all -- no clock, no PPU catch-up.  OAM DMA
@@ -263,10 +273,10 @@ impl Gb {
     // joypad interrupt.  Pokemon never enables it, but SameBoy still sets the
     // flag, so IF only matches if this does too.
     fn update_joyp(&mut self) {
-        let prev = self.io[256] & 15;
+        let prev = self.io[JOYP] & 15;
         let k = self.keys.map(|k| k as u8);
-        let mut v = self.io[256] & 0xF0;
-        match (self.io[256] >> 4) & 3 {
+        let mut v = self.io[JOYP] & 0xF0;
+        match (self.io[JOYP] >> 4) & 3 {
             // neither line is wired: everything reads as released
             3 => v |= 0x0F,
             2 => {
@@ -296,7 +306,7 @@ impl Gb {
         if prev & !(v & 15) != 0 {
             self.io[IF] |= 0x10;
         }
-        self.io[256] = v | 0xC0;
+        self.io[JOYP] = v | 0xC0;
     }
 
     fn set_keys(&mut self, keys: [bool; 8]) {
@@ -430,13 +440,13 @@ impl Gb {
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
                     if addr == 65280 {
-                        if (self.io[256] ^ val) & 0x30 != 0 {
+                        if (self.io[JOYP] ^ val) & 0x30 != 0 {
                             if !self.agb {
                                 if self.joyp_delay != 0 {
-                                    self.io[256] = (self.joyp_switch & 0xF0) | (self.io[256] & 0x0F);
+                                    self.io[JOYP] = (self.joyp_switch & 0xF0) | (self.io[JOYP] & 0x0F);
                                 }
                                 self.joyp_switch = val;
-                                let i = ((self.io[256] >> 4) & 3) | ((val >> 4) & 3) << 2;
+                                let i = ((self.io[JOYP] >> 4) & 3) | ((val >> 4) & 3) << 2;
                                 // measured on hardware: how long depends on
                                 // which line is being left and which taken
                                 let d = match i {
@@ -446,11 +456,11 @@ impl Gb {
                                 };
                                 self.joyp_delay = self.joyp_delay.max(d);
                             }
-                            let v = if self.joyp_delay != 0 { val & self.io[256] } else { val };
-                            self.io[256] = (v & 0xF0) | (self.io[256] & 0x0F);
+                            let v = if self.joyp_delay != 0 { val & self.io[JOYP] } else { val };
+                            self.io[JOYP] = (v & 0xF0) | (self.io[JOYP] & 0x0F);
                             self.update_joyp();
                         }
-                        return self.io[256];
+                        return self.io[JOYP];
                     }
                     // WX is one of the registers the CPU wins outright when it
                     // writes into a cycle the LCD is reading: the CPU's value
@@ -465,9 +475,9 @@ impl Gb {
                     // Mid-switch the matrix reads as if both lines were wired,
                     // but the two select bits already read back as written.
                     if self.joyp_delay != 0 {
-                        return (self.io[256] & !0x30) | (self.joyp_switch & 0x30);
+                        return (self.io[JOYP] & !0x30) | (self.joyp_switch & 0x30);
                     }
-                    return self.io[256];
+                    return self.io[JOYP];
                 }
                 if addr == 65345 {
                     return self.stat_mode();
@@ -553,7 +563,7 @@ impl Gb {
     // The row the fetcher is on: the window keeps its own line counter, which
     // only moves on the lines the window actually took over.
     fn fetcher_y(&self) -> u8 {
-        if self.wx_trig { self.window_line } else { self.line.wrapping_add(self.io[322]) }
+        if self.wx_trig { self.window_line } else { self.line.wrapping_add(self.io[SCY]) }
     }
 
     fn tile_base(&self) -> u16 {
@@ -579,12 +589,12 @@ impl Gb {
                 let x = if self.wx_trig {
                     self.window_tile_x
                 } else if self.pil.wrapping_add(16) < 8 {
-                    self.io[323] >> 3
+                    self.io[SCX] >> 3
                 } else {
                     // A CGB reads the tile one pixel earlier than a DMG does,
                     // except while an object fetch has the bus.
                     let back = (self.agb && !self.in_obj) as u16;
-                    (((self.io[323] as u16 + self.pil as u16 + 8 - back) / 8) & 31) as u8
+                    (((self.io[SCX] as u16 + self.pil as u16 + 8 - back) / 8) & 31) as u8
                 };
                 self.tile_addr = map + x as u16 + (y as u16 / 8) * 32;
                 self.fetch_state = 1;
@@ -631,7 +641,7 @@ impl Gb {
             if logical > 167 {
                 logical = 0;
             }
-            if self.io[331] == logical {
+            if self.io[WX] == logical {
                 self.bg_fifo = 0;
                 self.bg_size = 1;
                 return;
@@ -718,8 +728,8 @@ impl Gb {
         if self.pil.wrapping_add(16) < 8 {
             if self.pil == 239 {
                 self.pil = 240;
-            } else if self.pil & 7 == self.io[323] & 7
-                || (self.win_fetching && self.pil & 7 == 6 && self.io[323] & 7 == 7)
+            } else if self.pil & 7 == self.io[SCX] & 7
+                || (self.win_fetching && self.pil & 7 == 6 && self.io[SCX] & 7 == 7)
             {
                 self.pil = 248;
             } else if self.pil == 247 {
@@ -742,7 +752,7 @@ impl Gb {
             colour = it & 3;
         }
         self.frame_buffer[self.line as usize * 160 + self.lcd_x as usize] =
-            PALETTE[((self.io[327 + pidx] >> (2 * colour)) as usize % 4 + pidx * 4) & 7];
+            PALETTE[((self.io[BGP + pidx] >> (2 * colour)) as usize % 4 + pidx * 4) & 7];
         self.pil = self.pil.wrapping_add(1);
         self.lcd_x += 1;
     }
@@ -815,13 +825,13 @@ impl Gb {
             return;
         }
         let lcdc = self.io[LCDC];
-        let wx = self.io[331];
+        let wx = self.io[WX];
         // The window takes over the moment WX names the pixel after this one.
         // What is in the FIFO is thrown away and the fetcher restarts.
         if !self.wx_trig && self.wy_trig && lcdc & 32 != 0 {
             let go = if wx == 0 {
                 self.pil == 249
-                    || (self.pil == 240 && self.io[323] & 7 != 0)
+                    || (self.pil == 240 && self.io[SCX] & 7 != 0)
                     || (241..=248).contains(&self.pil)
             } else if wx < 166 + self.agb as u8 {
                 wx == self.pil.wrapping_add(7)
@@ -907,7 +917,7 @@ impl Gb {
                 // WY is compared once a line, at the top of the OAM scan, and the
                 // answer holds until v-blank: lowering WY mid-frame does nothing
                 // until the line it names comes round again.
-                if self.ppu_dot == MODE2_DOT && self.io[LCDC] & 32 != 0 && ly == self.io[330] {
+                if self.ppu_dot == MODE2_DOT && self.io[LCDC] & 32 != 0 && ly == self.io[WY] {
                     self.wy_trig = true;
                 }
                 if self.ppu_dot == VBLANK_DOT && ly == 144 {
@@ -1005,7 +1015,7 @@ impl Gb {
             if self.joyp_delay != 0 {
                 self.joyp_delay -= 1;
                 if self.joyp_delay == 0 {
-                    self.io[256] = (self.joyp_switch & 0xF0) | (self.io[256] & 0x0F);
+                    self.io[JOYP] = (self.joyp_switch & 0xF0) | (self.io[JOYP] & 0x0F);
                     self.update_joyp();
                 }
             }
