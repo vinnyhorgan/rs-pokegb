@@ -240,9 +240,13 @@ impl Gb {
             0
         } else if self.line > 144 || (self.line == 144 && self.ppu_dot >= VBLANK_DOT) {
             1
-        } else if self.ppu_dot < MODE3_DOT + self.lcd_first as u16 && self.lcd_first {
-            0
-        } else if self.ppu_dot < MODE2_DOT || self.line > 143 {
+        } else if self.ppu_dot < MODE2_DOT
+            || self.line > 143
+            // The line the LCD came back on has no OAM scan: it reports mode 0
+            // where every other line reports mode 2, and holds it one dot into
+            // the slot mode 3 would have taken.
+            || (self.lcd_first && self.ppu_dot <= MODE3_DOT)
+        {
             0
         } else if self.ppu_dot < MODE3_DOT {
             2
