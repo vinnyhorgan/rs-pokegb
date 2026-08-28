@@ -718,9 +718,9 @@ impl Gb {
         if self.pil.wrapping_add(16) < 8 {
             if self.pil == 239 {
                 self.pil = 240;
-            } else if self.pil & 7 == self.io[323] & 7 {
-                self.pil = 248;
-            } else if self.win_fetching && self.pil & 7 == 6 && self.io[323] & 7 == 7 {
+            } else if self.pil & 7 == self.io[323] & 7
+                || (self.win_fetching && self.pil & 7 == 6 && self.io[323] & 7 == 7)
+            {
                 self.pil = 248;
             } else if self.pil == 247 {
                 self.pil = 240;
@@ -930,7 +930,7 @@ impl Gb {
                         self.n_objs = 0;
                     }
                     if self.ppu_dot >= base && self.ppu_dot < base + 80
-                        && (self.ppu_dot - base) % 2 == 0 {
+                        && (self.ppu_dot - base).is_multiple_of(2) {
                         let s = ((self.ppu_dot - base) / 2) as usize * 4;
                         // A DMA holds the bus the scan reads its Y and X over,
                         // and the scan does not wait: it matches every object
@@ -1029,7 +1029,7 @@ impl Gb {
                         let low = if opcode & 16 != 0 { fc } else if opcode & 32 != 0 { false } else { carry };
                         (tmp8.wrapping_add(tmp8).wrapping_add(low as u8), carry)
                     }
-                    0x30 => (tmp8 << 4 | tmp8 >> 4, false), // SWAP
+                    0x30 => (tmp8.rotate_left(4), false), // SWAP
                     _ => {
                         // RRC / RR / SRA / SRL
                         let carry = tmp8 & 1 != 0;
@@ -1381,11 +1381,12 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if code == KeyCode::Enter && self.alt {
-                        if event.state == ElementState::Pressed && !event.repeat {
-                            if let Some(window) = &self.window {
-                                let full = window.fullscreen().is_none();
-                                window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
-                            }
+                        if event.state == ElementState::Pressed
+                            && !event.repeat
+                            && let Some(window) = &self.window
+                        {
+                            let full = window.fullscreen().is_none();
+                            window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
                         }
                         return;
                     }
@@ -1429,7 +1430,7 @@ impl ApplicationHandler for App {
                     self.gb.run_until_present();
                 }
                 if let (Some(pixels), Some(window)) = (&mut self.pixels, &self.window) {
-                    for (dst, src) in pixels.frame_mut().chunks_exact_mut(4).zip(&self.gb.screen) {
+                    for (dst, src) in pixels.frame_mut().as_chunks_mut::<4>().0.iter_mut().zip(&self.gb.screen) {
                         dst.copy_from_slice(&src.to_le_bytes());
                     }
                     pixels.render().unwrap();
@@ -1444,7 +1445,9 @@ impl ApplicationHandler for App {
 
 fn main() {
     let rom = fs::read("rom.gb").unwrap();
-    let sav = OpenOptions::new().read(true).write(true).create(true).open("rom.sav").unwrap();
+    let sav = OpenOptions::new()
+        .read(true).write(true).create(true).truncate(false)
+        .open("rom.sav").unwrap();
     sav.set_len(32768).unwrap();
     let extram = unsafe { MmapMut::map_mut(&sav) }.unwrap();
 
@@ -2365,6 +2368,10 @@ impl Gb {
 
     // Restarting channel 4 resynchronises its counter, and where in the counter's
     // period the restart lands changes how long the first step takes.
+    // The if-chains below are SameBoy's, branch for branch: two arms that happen
+    // to share a body are two separate cases in `apu.c` and are kept apart so the
+    // two can still be read side by side.
+    #[allow(clippy::if_same_then_else)]
     fn apu_prepare_noise_start(&mut self) {
         self.apu.noise_counting = self.io[NR42] & 0xF8 != 0;
         let was_dac_off = self.apu.noise_started_dac_off;
@@ -2503,10 +2510,10 @@ impl Gb {
                 let level = self.apu.sum[side] / self.apu.sum_count as f32 / (15.0 * 8.0 * 8.0);
                 let filtered = level - self.apu.highpass[side];
                 self.apu.highpass[side] = level - (level - self.apu.highpass[side]) * self.apu.highpass_rate;
-                if let Some(out) = &mut self.apu.out {
-                    if room {
-                        let _ = out.push(filtered);
-                    }
+                if let Some(out) = &mut self.apu.out
+                    && room
+                {
+                    let _ = out.push(filtered);
                 }
             }
             self.apu.sum = [0.0; 2];
