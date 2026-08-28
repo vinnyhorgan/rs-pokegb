@@ -52,7 +52,7 @@ struct Gb {
     extrambank: usize,
     io: [u8; 512],
     video_ram: [u8; 8192],
-    work_ram: [u8; 16384],
+    work_ram: [u8; 8192],
     reg8: [u8; 8],
     pc: u16,
     sp: u16,
@@ -150,7 +150,7 @@ impl Gb {
             extrambank: 0,
             io: [0; 512],
             video_ram: [0; 8192],
-            work_ram: [0; 16384],
+            work_ram: [0; 8192],
             reg8: [0; 8],
             pc: 256,
             sp: 65534,
@@ -227,7 +227,7 @@ impl Gb {
             4 => self.video_ram[a & 8191],
             5 => self.extram[self.extrambank + (a & 8191)],
             7 if addr >= 65024 => self.io[a & 511],
-            _ => self.work_ram[a & 16383],
+            _ => self.work_ram[a & 8191],
         }
     }
 
@@ -472,7 +472,9 @@ impl Gb {
             }
 
             _ => {
-                let a = a & 16383;
+                // E000-FDFF is wired to the same 8K as C000-DFFF; the top
+                // address line is not connected.
+                let a = a & 8191;
                 if write {
                     self.work_ram[a] = val;
                 }
