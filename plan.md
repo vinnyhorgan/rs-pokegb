@@ -316,8 +316,8 @@ and the loader sets `blank_frame` and whites the panel to match.
 one line shifted right by one or two pixels — and none of them had a fix inside
 a per-pixel renderer, because the thing being modelled is not a pixel counter.
 A scanline is a fetcher walking a 7-state machine (`GET_TILE`,
-`GET_TILE_DATA_LOWER`, `GET_TILE_DATA_HIGH`, `PUSH`, two dots each) feeding a
-16-deep pixel FIFO, and a second FIFO for objects overlaid on top. What a
+`GET_TILE_DATA_LOWER`, `GET_TILE_DATA_HIGH`, `PUSH`, two dots each) feeding an
+eight-pixel FIFO, and a second FIFO for objects overlaid on top. What a
 mid-line register write does to the picture depends on which state the fetcher
 is in and how full the FIFO is, and neither exists unless you build them.
 
