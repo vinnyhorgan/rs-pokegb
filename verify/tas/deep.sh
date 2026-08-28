@@ -62,13 +62,35 @@ pg=$!
 [ "${1:-}" = "--rs-only" ] || wait "$sb" || { echo "SameBoy failed" >&2; exit 1; }
 wait "$pg" || { echo "rs-pokegb failed" >&2; exit 1; }
 FAIL=0
-python3 "$HERE/../compare_state.py" "$W/deep/sb/hash.txt" "$W/deep/pg/hash.txt" || FAIL=1
+SUMMARY=$W/deep/summary.txt
+: > "$SUMMARY"
+step() { "$@" 2>&1 | tee -a "$SUMMARY"; [ "${PIPESTATUS[0]}" -eq 0 ] || FAIL=1; }
+
+step python3 "$HERE/../compare_state.py" "$W/deep/sb/hash.txt" "$W/deep/pg/hash.txt"
 if [ -s "$W/deep/sb/blocks.txt" ]; then
-    echo
-    echo "-- instruction lockstep"
-    python3 "$HERE/../compare_exec.py" "$W/deep/sb/blocks.txt" "$W/deep/pg/blocks.txt" || FAIL=1
+    echo | tee -a "$SUMMARY"
+    echo "-- instruction lockstep" | tee -a "$SUMMARY"
+    step python3 "$HERE/../compare_exec.py" "$W/deep/sb/blocks.txt" "$W/deep/pg/blocks.txt"
 else
     echo
     echo "(no SameBoy block hash yet: run deep.sh in full once for instruction lockstep)"
 fi
+
+# Every number above is deterministic, so the whole summary is checked in.  A
+# comparison that quietly stops covering something still prints "identical";
+# this catches the count going down.
+EXPECTED=$HERE/expected-$MOVIE.txt
+if [ -n "${FULL:-}" ] && [ "$N" -eq "$FULL" ] && [ -f "$EXPECTED" ]; then
+    echo
+    echo "== against $(basename "$EXPECTED")"
+    if diff -u "$EXPECTED" "$SUMMARY"; then
+        echo "summary matches"
+    else
+        echo "summary differs from $EXPECTED (above)"
+        FAIL=1
+    fi
+fi
+
+echo
+if [ $FAIL -eq 0 ]; then echo "PASS"; else echo "FAIL"; fi
 exit $FAIL
