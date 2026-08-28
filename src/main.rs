@@ -955,7 +955,7 @@ impl Gb {
                         // is why a whole line comes out empty when a DMA runs
                         // across it -- and it only happens while the CPU is
                         // awake to keep the transfer going.
-                        if self.dma_dest > 0xA0 || self.halt {
+                        if self.dma_dest == 0xA1 || self.halt {
                             self.bus2 = [self.io[s], self.io[s + 1]];
                         }
                         if self.n_objs < 10
