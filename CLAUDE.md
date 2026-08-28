@@ -67,6 +67,10 @@ any difference, so they are safe to trust in a script.
   the limit; the user has been bitten by a fleet of testers eating the machine.
 - **New constants must sit after `const F_MASK`** in `src/main.rs` —
   `verify/mkharness.py` slices the file from there to build the harness.
+- **The window, the input handling and the frame loop are measured by nothing.**
+  mkharness drops them, so no tape can fail on them. `verify/build.sh` at least
+  compiles them now; that is the whole of their coverage, and a behaviour change
+  there has to be checked by running the emulator by hand.
 - **`mkharness.py` splices by exact string match.** A `str.replace` that does not
   match produces a harness missing the hook, and the symptom is an instrument
   that simply never fires. Every splice asserts; keep it that way.
