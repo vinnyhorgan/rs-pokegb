@@ -99,7 +99,7 @@ recorded. The run reaches 8 badges and ends in the Hall of Fame.
 | `gbdrv.cpp`, `build.sh` | the libgambatte driver -- the reference replay |
 | `cmp.py` | align a SameBoy trace against a Gambatte trace and report the first mismatch |
 | `transcript.py` | turn a text dump into readable dialogue |
-| `deep.sh` | the thirteen-column comparison over the whole movie, or `--rs-only` |
+| `deep.sh` | the thirteen-column comparison plus the instruction lockstep over the whole movie, or `--rs-only` |
 | `gambatte.patch` | optional: logs every blit and every LCDC bit-7 change out of libgambatte |
 
 `gambatte.patch` applies to `gambatte-core` at `5a41a68` and adds no behaviour.
@@ -190,7 +190,8 @@ Hall of Fame. About 7 minutes.
 Matching Gambatte's game state says the movie plays; it says nothing about what
 the machine looked like while it did. `deep.sh` runs SameBoy and rs-pokegb
 side by side over the whole movie with the full thirteen-column frame hash of
-`verify/compare_state.py`:
+`verify/compare_state.py`, and with the per-instruction block hash of
+`verify/compare_exec.py` underneath it:
 
 ```
 verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   # ~16 min
@@ -209,9 +210,20 @@ does. With a frame count it is fast enough to sweep a constant against.
    C cpu          S sram       M mbc         all 314721/314721 identical
 ```
 
-All thirteen are exact over the whole run, screen included. The screen was the
-last to fall: 436 frames, then 314, then 184, then 29, then none. `plan.md` §4
-has all six faults, and what each one cost.
+```
+-- instruction lockstep
+identical over 16025 full blocks (1050214400 instructions)
+```
+
+All thirteen are exact over the whole run, screen included, and so is every one
+of the billion instructions under them -- cycle, PC, opcode, AF BC DE HL SP,
+IME, DIV, LY and the STAT mode. The screen was the last of the frame columns to
+fall: 436 frames, then 314, then 184, then 29, then none. `plan.md` §4 has all
+six faults, and what each one cost.
+
+The frame hash looks once a frame, so a register wrong only *between* two looks
+was structurally safe from it; the lockstep is what closed that, and it found
+three AGB-only PPU faults on its first run. `plan.md` §4.2 has them.
 
 **Reading a differing frame.** `SB_SDUMP`/`SB_SDUMP_TO` and
 `PG_SDUMP`/`PG_SDUMP_TO` write one byte per pixel per frame, indexed by the same

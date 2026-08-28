@@ -20,7 +20,8 @@ to be checked rather than believed. Two comparisons, both against SameBoy.
 Oak's cutscene, into his lab):
 
 ```
-34734080 instructions in lockstep: same cycle, PC, opcode, AF BC DE HL SP, IME, DIV
+34734080 instructions in lockstep: same cycle, PC, opcode, AF BC DE HL SP,
+IME, DIV, LY, STAT mode
 
 screen, VRAM, OAM, video regs, work RAM, APU regs, HRAM, IO, LY/STAT, IE,
 CPU, SRAM, MBC                    9500/9500 frames identical, all thirteen
