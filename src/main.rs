@@ -86,7 +86,6 @@ struct Gb {
     // The line the PPU starts on when the LCD is switched back on skips the OAM
     // scan: it reports mode 0 where every other line reports mode 2.
     lcd_first: bool,
-    // Mode 3 begins by fetching a whole tile and discarding SCX & 7 pixels of it,
     // Mode 3: a tile fetcher feeding an eight-pixel FIFO, and a second FIFO the
     // objects are overlaid into.  `pil` is the fetcher's position along the
     // line and runs from -16; `lcd_x` is the pixel actually being written, and
