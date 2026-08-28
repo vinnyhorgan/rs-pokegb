@@ -149,6 +149,7 @@ struct Gb {
     // down up left right start select b a
     keys: [bool; 8],
     apu: Apu,
+    sgb: Sgb,
 }
 
 impl Gb {
@@ -211,6 +212,7 @@ impl Gb {
             presented: false,
             keys: [false; 8],
             apu: Apu::default(),
+            sgb: Sgb::new(),
         }
     }
 
@@ -286,8 +288,11 @@ impl Gb {
         let k = self.keys.map(|k| k as u8);
         let mut v = self.io[JOYP] & 0xF0;
         match (self.io[JOYP] >> 4) & 3 {
-            // neither line is wired: everything reads as released
-            3 => v |= 0x0F,
+            // Neither line is wired: everything reads as released -- except
+            // on an SGB that has been asked for more than one controller, where
+            // the low nibble carries the player index instead.  That is the only
+            // thing CheckSGB looks at.
+            3 => v |= if self.sgb.players > 1 { 0x0F - self.sgb.player } else { 0x0F },
             2 => {
                 for i in 0..4 {
                     v |= (1 - k[3 - i]) << i;
@@ -359,8 +364,14 @@ impl Gb {
         // blank white screen rather than as whatever was drawn last.
         if self.blank_frame || self.io[LCDC] & 128 == 0 {
             self.frame_buffer = [0xffffffff; 23040];
+            if self.sgb.on {
+                self.sgb.shade = [0; 23040];
+            }
         }
         self.screen = self.frame_buffer;
+        if self.sgb.on {
+            self.sgb_present();
+        }
         self.presented = true;
         self.since_present = 0;
     }
@@ -449,6 +460,9 @@ impl Gb {
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
                     if addr == 0xFF00 {
+                        if self.sgb.on {
+                            self.sgb_write(val);
+                        }
                         if (self.io[JOYP] ^ val) & 0x30 != 0 {
                             if !self.agb {
                                 if self.joyp_delay != 0 {
@@ -767,8 +781,13 @@ impl Gb {
         // background ramp, as `+ pidx * 4 & 7` did, drew every ledge, Cut and
         // heal sprite in the background's colours.
         let shade = (self.io[BGP + pidx] >> (2 * colour)) as usize % 4;
-        self.frame_buffer[self.line as usize * 160 + self.lcd_x as usize] =
-            PALETTE[shade + if pidx == 0 { 0 } else { 4 }];
+        let i = self.line as usize * 160 + self.lcd_x as usize;
+        self.frame_buffer[i] = PALETTE[shade + if pidx == 0 { 0 } else { 4 }];
+        // The SGB colours by the shade the DMG palette resolved to, not by the
+        // raw pixel, and it does not care which of the two ramps drew it.
+        if self.sgb.on {
+            self.sgb.shade[i] = shade as u8;
+        }
         self.pil = self.pil.wrapping_add(1);
         self.lcd_x += 1;
     }
@@ -896,6 +915,9 @@ impl Gb {
         while self.lcd_x < 160 {
             let i = self.line as usize * 160 + self.lcd_x as usize;
             self.frame_buffer[i] = if self.lcd_x == 0 { PALETTE[0] } else { self.frame_buffer[i - 1] };
+            if self.sgb.on {
+                self.sgb.shade[i] = if self.lcd_x == 0 { 0 } else { self.sgb.shade[i - 1] };
+            }
             self.lcd_x += 1;
         }
         if self.line == 143 {
@@ -1381,6 +1403,324 @@ impl Gb {
     }
 }
 
+// -----------------------------------------------------------------------------
+// Super Game Boy.  Blue is an SGB-enhanced DMG game -- $0146 is $03 and the old
+// licensee byte is $33, which is what enables the SGB functions -- so on an SGB
+// it sends its own palettes and colours the screen itself: one per town, one per
+// Pokemon species, out of the 41 in the disassembly's `SuperPalettes`.  It is
+// the only mode whose colour Game Freak chose.  A GBC or a GBA instead washes
+// the whole game in the single palette its boot ROM picked from the title, which
+// is what `PALETTE` above holds.
+//
+// This is the palette half of the SGB and nothing else.  The border transfers
+// (CHR_TRN, PCT_TRN) are received and thrown away, because drawing a border
+// needs a 256x224 window.  ATTR_TRN, ATTR_CHR, ATTR_LIN, ATTR_DIV and the four
+// PAL01-style commands are not here at all: `data/sgb/sgb_packets.asm` lists
+// every macro the game has, and Blue sends none of them.
+//
+// The rule above is dashes rather than equals on purpose: verify/mkharness.py
+// splits the file at the first `// =====`, and that has to stay the audio
+// banner or the harness swallows the window code.
+// -----------------------------------------------------------------------------
+
+struct Sgb {
+    // Whether the machine answers as an SGB at all.  Off in the harness, so
+    // every verification tape runs exactly the machine it always ran.
+    on: bool,
+    // Whether to draw with the SGB palettes rather than with PALETTE.
+    show: bool,
+    // Seven 16-byte packets, filled a bit at a time by the pulses on FF00.
+    cmd: [u8; 112],
+    bits: u16,
+    ready_pulse: bool,
+    ready_write: bool,
+    ready_stop: bool,
+    // MLT_REQ.  Blue asks for two players purely to find out whether anything
+    // answers -- CheckSGB reads the player index back out of FF00's low nibble.
+    players: u8,
+    player: u8,
+    // One palette index per 8x8 screen cell, 20 by 18.
+    attr: [u8; 360],
+    // 512 palettes of four 15-bit colours, delivered by PAL_TRN through the
+    // screen rather than through the packets.
+    ram_pal: [u16; 2048],
+    // The four palettes PAL_SET put in play, four colours each.
+    pal: [u16; 16],
+    // 0 none, 1 freeze, 2 black, 3 colour 0.
+    mask: u8,
+    // Frames left until a VRAM transfer completes, and what it is for.
+    xfer: u8,
+    palettes_pending: bool,
+    // The screen as palette indices -- what the SGB actually sees, and what a
+    // transfer reads back.  `frozen` is what MASK_FREEZE holds up.
+    shade: [u8; 23040],
+    frozen: [u8; 23040],
+}
+
+impl Sgb {
+    fn new() -> Sgb {
+        Sgb {
+            on: false,
+            show: true,
+            cmd: [0; 112],
+            bits: 0,
+            // True, not false: the receiver only opens a packet if it has
+            // already seen the two lines idle high, and on a real SGB the boot
+            // program leaves them that way long before the cartridge runs.
+            // There is no boot ROM here, so start where it would have left off
+            // -- the same assumption the cold register values make.  With this
+            // false, the first packet Blue ever sends is its MLT_REQ, it is
+            // dropped, CheckSGB says no, and the game stays grey forever.
+            ready_pulse: true,
+            ready_write: false,
+            ready_stop: false,
+            players: 1,
+            player: 0,
+            attr: [0; 360],
+            ram_pal: [0; 2048],
+            // A real SGB has its palettes set by the SNES boot program before
+            // the cartridge runs.  There is no boot ROM here, so start on the
+            // grey ramp: without it the first frames -- the copyright screen,
+            // before LoadSGB has sent anything -- would come up solid black.
+            pal: [
+                0x7FFF, 0x56B5, 0x294A, 0x0000, 0x7FFF, 0x56B5, 0x294A, 0x0000,
+                0x7FFF, 0x56B5, 0x294A, 0x0000, 0x7FFF, 0x56B5, 0x294A, 0x0000,
+            ],
+            mask: 0,
+            xfer: 0,
+            palettes_pending: false,
+            shade: [0; 23040],
+            frozen: [0; 23040],
+        }
+    }
+}
+
+impl Gb {
+    // A packet is 128 bits, sent one at a time as pulses on FF00's two select
+    // lines: both low opens it, P15 low is a 1, P14 low is a 0, both high is the
+    // gap between bits.  SameBoy's Core/sgb.c state machine, branch for branch.
+    fn sgb_write(&mut self, val: u8) {
+        // The low three bits of the first byte are the packet count; zero there
+        // means one packet.
+        let size = (self.sgb.cmd[0] & 7).max(1) as u16 * 128;
+        // Releasing the buttons line steps to the next player, which is how
+        // CheckSGB gets a changing value back out of a machine that answers.
+        if val & 0x20 != 0 && self.io[JOYP] & 0x20 == 0 && self.sgb.players & 1 == 0 {
+            self.sgb.player = (self.sgb.player + 1) & (self.sgb.players - 1);
+        }
+        match (val >> 4) & 3 {
+            // both lines high: the gap that has to sit between two pulses
+            3 => self.sgb.ready_pulse = true,
+            // P14 low: a zero bit, or the stop bit that ends a packet
+            2 => {
+                if !self.sgb.ready_pulse || !self.sgb.ready_write {
+                    return;
+                }
+                if self.sgb.ready_stop {
+                    if self.sgb.bits == size {
+                        self.sgb_command();
+                        self.sgb.bits = 0;
+                        self.sgb.cmd = [0; 112];
+                    }
+                    self.sgb.ready_pulse = false;
+                    self.sgb.ready_write = false;
+                    self.sgb.ready_stop = false;
+                } else if self.sgb.bits < 112 * 8 {
+                    self.sgb.bits += 1;
+                    self.sgb.ready_pulse = false;
+                    if self.sgb.bits.is_multiple_of(128) {
+                        self.sgb.ready_stop = true;
+                    }
+                }
+            }
+            // P15 low: a one bit.  One where the stop bit belongs is a corrupt
+            // packet, and the whole thing is dropped.
+            1 => {
+                if !self.sgb.ready_pulse || !self.sgb.ready_write {
+                    return;
+                }
+                if self.sgb.ready_stop {
+                    self.sgb.ready_pulse = false;
+                    self.sgb.ready_write = false;
+                    self.sgb.bits = 0;
+                    self.sgb.cmd = [0; 112];
+                } else if self.sgb.bits < 112 * 8 {
+                    self.sgb.cmd[self.sgb.bits as usize / 8] |= 1 << (self.sgb.bits & 7);
+                    self.sgb.bits += 1;
+                    self.sgb.ready_pulse = false;
+                    if self.sgb.bits.is_multiple_of(128) {
+                        self.sgb.ready_stop = true;
+                    }
+                }
+            }
+            // both lines low: the reset that opens a packet
+            _ => {
+                if !self.sgb.ready_pulse {
+                    return;
+                }
+                self.sgb.ready_write = true;
+                self.sgb.ready_pulse = false;
+                if !self.sgb.bits.is_multiple_of(128) || self.sgb.bits == 0 || self.sgb.ready_stop {
+                    self.sgb.bits = 0;
+                    self.sgb.cmd = [0; 112];
+                    self.sgb.ready_stop = false;
+                }
+            }
+        }
+    }
+
+    fn sgb_command(&mut self) {
+        // A zero packet count is a malformed command.
+        if self.sgb.cmd[0] & 7 == 0 {
+            return;
+        }
+        let c = self.sgb.cmd;
+        match c[0] >> 3 {
+            // ATTR_BLK: rectangles of cells, each naming a palette for what is
+            // inside it, on its edge, and outside it.
+            0x04 => {
+                let n = c[1] as usize;
+                if n > 0x12 {
+                    return;
+                }
+                for i in 0..n {
+                    let d = &c[2 + i * 6..8 + i * 6];
+                    let inside = d[0] & 1 != 0;
+                    let mut middle = d[0] & 2 != 0;
+                    let outside = d[0] & 4 != 0;
+                    let ip = d[1] & 3;
+                    let mut mp = (d[1] >> 2) & 3;
+                    let op = (d[1] >> 4) & 3;
+                    // A block that names only one of the three regions colours
+                    // its edge to match, rather than leaving it as it was.
+                    if inside && !middle && !outside {
+                        middle = true;
+                        mp = ip;
+                    } else if outside && !middle && !inside {
+                        middle = true;
+                        mp = op;
+                    }
+                    let (l, t, r, b) = (d[2] & 31, d[3] & 31, d[4] & 31, d[5] & 31);
+                    for y in 0..18u8 {
+                        for x in 0..20u8 {
+                            let cell = x as usize + 20 * y as usize;
+                            if x < l || x > r || y < t || y > b {
+                                if outside {
+                                    self.sgb.attr[cell] = op;
+                                }
+                            } else if x > l && x < r && y > t && y < b {
+                                if inside {
+                                    self.sgb.attr[cell] = ip;
+                                }
+                            } else if middle {
+                                self.sgb.attr[cell] = mp;
+                            }
+                        }
+                    }
+                }
+            }
+            // PAL_SET: put four of the 512 transferred palettes in play.
+            0x0A => {
+                for i in 0..4 {
+                    let idx = c[1 + i * 2] as usize + (c[2 + i * 2] as usize & 1) * 0x100;
+                    let (d, s) = (i * 4, idx * 4);
+                    self.sgb.pal[d..d + 4].copy_from_slice(&self.sgb.ram_pal[s..s + 4]);
+                }
+                // Colour 0 is one colour for the whole screen: all four palettes
+                // show the first one's.
+                for i in 1..4 {
+                    self.sgb.pal[i * 4] = self.sgb.pal[0];
+                }
+                // Bit 7 would name an attribute file to load with it.  Blue's
+                // PAL_SET macro pads the byte with zeros, so it never does.
+                if c[9] & 0x40 != 0 {
+                    self.sgb.mask = 0;
+                }
+            }
+            // PAL_TRN: 4KB of palette data, read off the screen three frames on.
+            0x0B => {
+                self.sgb.xfer = 3;
+                self.sgb.palettes_pending = true;
+            }
+            // MLT_REQ: how many controllers to report.  Three is not a count.
+            0x11 => {
+                self.sgb.players = (c[1] & 3) + 1;
+                if self.sgb.players == 3 {
+                    self.sgb.players = 4;
+                }
+                self.sgb.player &= self.sgb.players - 1;
+            }
+            // CHR_TRN and PCT_TRN: the border.  The transfer still has to be
+            // counted down and consumed, or the next PAL_TRN reads a screen the
+            // game had already moved on from.
+            0x13 | 0x14 => {
+                self.sgb.xfer = 3;
+                self.sgb.palettes_pending = false;
+            }
+            // MASK_EN: hold the screen still, black it out, or flatten it to
+            // colour 0 while the game sets up a transfer.
+            0x17 => self.sgb.mask = c[1] & 3,
+            // DATA_SND writes SNES RAM and the sound commands drive the SNES
+            // APU.  Neither reaches the screen.
+            _ => {}
+        }
+    }
+
+    // Once a frame, after the PPU has finished drawing it.
+    fn sgb_present(&mut self) {
+        if self.sgb.xfer != 0 {
+            self.sgb.xfer -= 1;
+            if self.sgb.xfer == 0 && self.sgb.palettes_pending {
+                // The SGB reads the transfer off the screen, not out of the
+                // packet: 0x100 cells of 8x8 at two bits a pixel is 4KB, and
+                // that 4KB is 512 palettes of four 15-bit colours.
+                for tile in 0..0x100usize {
+                    let (tx, ty) = ((tile % 20) * 8, (tile / 20) * 8);
+                    for y in 0..8 {
+                        let mut w = 0u16;
+                        for x in 0..8 {
+                            let s = (self.sgb.shade[tx + x + (ty + y) * 160] & 3) as u16;
+                            w |= (((s & 1) << 7) | ((s & 2) << 14)) >> x;
+                        }
+                        self.sgb.ram_pal[tile * 8 + y] = w;
+                    }
+                }
+            }
+        }
+        // MASK_FREEZE is the only mode that stops the screen being taken.
+        if self.sgb.mask != 1 {
+            self.sgb.frozen = self.sgb.shade;
+        }
+        if !self.sgb.show {
+            return;
+        }
+        let rgb = self.sgb.pal.map(sgb_rgb);
+        match self.sgb.mask {
+            2 => self.screen = [sgb_rgb(0); 23040],
+            3 => self.screen = [rgb[0]; 23040],
+            _ => {
+                for y in 0..144 {
+                    for x in 0..160 {
+                        let p = (self.sgb.attr[x / 8 + y / 8 * 20] & 3) as usize;
+                        let s = (self.sgb.frozen[y * 160 + x] & 3) as usize;
+                        self.screen[y * 160 + x] = rgb[p * 4 + s];
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 15-bit BGR to the same 0xAABBGGRR word PALETTE holds.  SameBoy's
+// scale_channel: the five bits repeat into the low three, so 31 reaches 255.
+fn sgb_rgb(c: u16) -> u32 {
+    let ch = |v: u16| {
+        let v = (v & 31) as u32;
+        (v << 3) | (v >> 2)
+    };
+    0xFF000000 | (ch(c >> 10) << 16) | (ch(c >> 5) << 8) | ch(c)
+}
+
 struct App {
     gb: Gb,
     window: Option<Arc<Window>>,
@@ -1441,6 +1781,17 @@ impl ApplicationHandler for App {
                     }
                     if code == KeyCode::ShiftLeft {
                         self.fast = event.state == ElementState::Pressed;
+                        return;
+                    }
+                    // C switches between the colours the game sent over the SGB
+                    // link and the single palette a GBC or GBA boot ROM picks
+                    // from the title.  The machine is an SGB either way, so the
+                    // game has already sent its palettes and the switch is
+                    // nothing but which of the two gets drawn.
+                    if code == KeyCode::KeyC {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            self.gb.sgb.show = !self.gb.sgb.show;
+                        }
                         return;
                     }
                     let key = match code {
@@ -1505,6 +1856,10 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut gb = Gb::new(rom, extram);
+    // Blue asks whether it is on an SGB once, during its own init, and colours
+    // the whole run on the answer -- so this is set here rather than behind the
+    // toggle, and C only picks which palettes get drawn.
+    gb.sgb.on = true;
     let audio = audio_start(&mut gb.apu);
     let mut app = App { gb, window: None, pixels: None, alt: false, fast: false, _audio: audio };
     event_loop.run_app(&mut app).unwrap();
