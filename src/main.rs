@@ -1363,7 +1363,9 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
 
             WindowEvent::Resized(size) => {
-                if let Some(pixels) = &mut self.pixels {
+                // Minimising sends Resized(0, 0) on some platforms, which is not
+                // a size a surface can take.
+                if let (Some(pixels), 1.., 1..) = (&mut self.pixels, size.width, size.height) {
                     pixels.resize_surface(size.width, size.height).unwrap();
                 }
             }
