@@ -1241,9 +1241,13 @@ impl Gb {
                 }
 
                 0xC1 | 0xD1 | 0xE1 | 0xF1 => {
-                    // POP r16
+                    // POP r16.  F's low four bits are not wired to anything, so
+                    // POP AF drops them -- Blue only ever pops an F it pushed,
+                    // which already has them clear, but SameBoy masks here and
+                    // the CPU hash compares AF.
+                    let r = ((opcode >> 4) & 3) as usize;
                     let v = self.pop16();
-                    self.set_r16(((opcode >> 4) & 3) as usize, v);
+                    self.set_r16(r, if r == 3 { v & 0xFFF0 } else { v });
                 }
 
                 0xC3 | 0xC2 | 0xCA | 0xD2 | 0xDA | 0xCD | 0xC4 | 0xCC | 0xD4 | 0xDC => {
