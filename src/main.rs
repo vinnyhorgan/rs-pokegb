@@ -348,7 +348,14 @@ impl Gb {
         match addr >> 13 {
             0 | 1 => {
                 if write && addr >> 13 == 1 {
-                    self.rom1 = (if val != 0 { val } else { 1 } as usize) << 14;
+                    // MBC3 keeps seven bits of bank number and remaps only 0 to
+                    // 1.  Blue's board has 64 banks, so the top line is not
+                    // wired and a write of 64 selects bank 0 rather than
+                    // running off the end of the cartridge.  Normal play never
+                    // writes above 63; the game's own arbitrary-code glitches
+                    // do, and on hardware they wrap.
+                    let bank = (if val & 0x7F != 0 { val & 0x7F } else { 1 }) as usize;
+                    self.rom1 = (bank & ((self.rom.len() - 1) >> 14)) << 14;
                 }
                 self.rom[a]
             }
