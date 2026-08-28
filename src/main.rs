@@ -765,6 +765,10 @@ impl Gb {
     }
 
     fn m3_start(&mut self) {
+        // -16 as a u8: the fetcher starts two tiles before the first pixel.
+        // m3_end leaves it here already, but a line the LCD was switched off
+        // in the middle of never reached m3_end.
+        self.pil = 240;
         self.bg_fifo = 0;
         self.oam_fifo = 0;
         self.bg_size = 8;
