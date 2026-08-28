@@ -461,6 +461,34 @@ those two measurements, granting everything else, rs-pokegb is the more accurate
 of the two emulators — and the report reads 1195 and 2 short of perfect because
 of it. Do not close that gap.
 
+### 7.1 Two things the comparison is structurally blind to
+
+Found by a line-by-line review pass, not by a measurement — which is the point:
+no tape can fail on either of these, however long it runs.
+
+**The screen comparison cannot see colour.** Both sides reduce a pixel to one of
+four DMG shades before hashing: `shade()` in `verify/harness_tail.rs` classifies
+by RGB brightness, and `sb_shade` in the patched tester recovers the palette
+index. `PALETTE`'s background half and its sprite half reduce to the same four
+shades by construction, so *which of the two ramps a pixel was drawn from is
+invisible to the `F` column, and always was*. A real bug lived in exactly that
+blind spot: `+ pidx * 4 & 7` folded OBP1 back onto the background ramp, so every
+ledge hop, Cut animation and Pokemon Center heal drew its sprites in the
+background's colours through all 317,695 frames without moving a single hash.
+SameBoy fills `object_palettes_rgb[0..3]` and `[4..7]` with the same four object
+colours and indexes `palette * 4 + pixel`; rs-pokegb now does the equivalent.
+Anything else that survives the shade reduction would be equally invisible.
+
+**The movie comparison does not cover the APU at all.** `deep.sh` and
+`replay.sh` compare thirteen columns, and the one called `P` is the *written
+register file* `FF10-FF3F` — not an APU event, not a DAC input, not a rendered
+sample. Every APU measurement in this repository comes from the 9500-frame DMG
+tape. "Cycle-identical to SameBoy over the whole movie" is true as stated and
+reads as though it included the sound; it does not. Worse, the APU is DMG-only
+even under `PG_AGB=1`, so over the movie it is emulating a different machine
+than the reference — harmless only because Blue never reads back an APU
+register, so no APU state can reach the game.
+
 If the goal is later restated as "match hardware", the additional work is a
 different project: Blargg and mooneye-gb test ROMs (most of which rs-pokegb
 cannot run, since it has no timer, serial or STAT interrupt), and ideally a
