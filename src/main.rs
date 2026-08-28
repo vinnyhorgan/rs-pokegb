@@ -109,7 +109,6 @@ struct Gb {
     window_tile_x: u8,
     win_fetching: bool,
     insert_bg: bool,
-    frac_scroll: bool,
     // An object stops the fetcher for six dots plus however long the fetch
     // already in flight has left to run.  `obj_phase` is where in that it is.
     in_obj: bool,
@@ -184,7 +183,6 @@ impl Gb {
             window_tile_x: 0,
             win_fetching: false,
             insert_bg: false,
-            frac_scroll: false,
             in_obj: false,
             obj_phase: 0,
             obj_tile: 0,
@@ -714,8 +712,6 @@ impl Gb {
             } else if self.pil == 247 {
                 self.pil = 240;
                 return;
-            } else {
-                self.frac_scroll = true;
             }
         }
         self.win_fetching = false;
@@ -852,7 +848,6 @@ impl Gb {
     fn m3_end(&mut self) {
         self.m3 = false;
         self.pil = 240;
-        self.frac_scroll = false;
         // If the fetcher outran the pixels, the rest of the line holds the last
         // colour it managed to put down.
         while self.lcd_x < 160 {
