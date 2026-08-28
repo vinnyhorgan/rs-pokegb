@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # The deep comparison: run the whole movie through SameBoy and rs-pokegb and
-# diff the full thirteen-column frame hash of verify/compare_state.py.
+# diff both the full thirteen-column frame hash of verify/compare_state.py and
+# the per-instruction block hash of verify/compare_exec.py.
+#
+# The frame hash is one sample per frame -- 317695 of them across about 1.4
+# billion instructions.  A register that is wrong only between two samples is
+# invisible to it, and LY and the STAT mode are wrong between samples for a
+# living.  The block hash covers every instruction the movie executes.
 #
 #   verify/tas/deep.sh <rom.gb> <cgb_agb_boot.bin> [frames]
 #   verify/tas/deep.sh --rs-only [frames]      reuse SameBoy's side
@@ -36,12 +42,23 @@ ln -sf "$ROM" "$W/deep/sb/rom.gb"; ln -sf "$ROM" "$W/deep/pg/rom.gb"
 # The tester counts --length in seconds, and needs slack to reach the last frame.
 if [ "${1:-}" != "--rs-only" ]; then
     ( cd "$W/deep/sb" && SB_TAS="$HERE/wr.txt" SB_HASH=1 SB_RENDER=1 \
+        SB_BLOCK="$W/deep/sb/blocks.txt" \
         "$SB" --agb --boot "$BOOT" --length $((N / 60 + 5)) rom.gb > hash.txt 2>/dev/null ) &
     sb=$!
 fi
 ( cd "$W/deep/pg" && PG_AGB=1 PG_HANDOFF="$W/handoff.txt" PG_TAS="$HERE/wr.txt" \
-    PG_HWFRAMES="$N" "$HARNESS" > hash.txt 2>/dev/null ) &
+    PG_HWFRAMES="$N" PG_BLOCK="$W/deep/pg/blocks.txt" "$HARNESS" > hash.txt 2>/dev/null ) &
 pg=$!
 [ "${1:-}" = "--rs-only" ] || wait "$sb" || { echo "SameBoy failed" >&2; exit 1; }
 wait "$pg" || { echo "rs-pokegb failed" >&2; exit 1; }
-python3 "$HERE/../compare_state.py" "$W/deep/sb/hash.txt" "$W/deep/pg/hash.txt"
+FAIL=0
+python3 "$HERE/../compare_state.py" "$W/deep/sb/hash.txt" "$W/deep/pg/hash.txt" || FAIL=1
+if [ -s "$W/deep/sb/blocks.txt" ]; then
+    echo
+    echo "-- instruction lockstep"
+    python3 "$HERE/../compare_exec.py" "$W/deep/sb/blocks.txt" "$W/deep/pg/blocks.txt" || FAIL=1
+else
+    echo
+    echo "(no SameBoy block hash yet: run deep.sh in full once for instruction lockstep)"
+fi
+exit $FAIL
