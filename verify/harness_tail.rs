@@ -491,6 +491,22 @@ fn harness_step(gb: &mut Gb) {
             RGBA_HASH = h;
             RGBA_FRAMES += 1;
         }
+        // PG_SDUMP reduces to four shades and so is blind to every palette.
+        // PG_CDUMP writes the RGBA the window would actually show.
+        if let Ok(w) = std::env::var("PG_CDUMP") {
+            let lo: i64 = w.parse().unwrap();
+            let hi: i64 = std::env::var("PG_CDUMP_TO").ok()
+                .and_then(|v| v.parse().ok()).unwrap_or(lo);
+            if FRAME >= lo && FRAME <= hi {
+                let mut v = Vec::with_capacity(23040 * 3);
+                for p in gb.screen.iter() {
+                    v.extend_from_slice(&[*p as u8, (*p >> 8) as u8, (*p >> 16) as u8]);
+                }
+                let mut f = std::fs::File::create(format!("cdump_{}.ppm", FRAME)).unwrap();
+                f.write_all(b"P6\n160 144\n255\n").unwrap();
+                f.write_all(&v).unwrap();
+            }
+        }
         if let Ok(w) = std::env::var("PG_SDUMP") {
             let lo: i64 = w.parse().unwrap();
             let hi: i64 = std::env::var("PG_SDUMP_TO").ok()
@@ -514,6 +530,14 @@ fn harness_step(gb: &mut Gb) {
         writeln!(out, "T {} {:016x} O {:016x} R {:016x} W {:016x}", FRAME, th, oh, rh, wh).unwrap();
         writeln!(out, "F {} {:016x} div {:02x} divc {:04x} rng {:02x} {:02x}",
             FRAME, sh, gb.io[260], gb.div(), gb.io[467], gb.io[468]).unwrap();
+        if gb.sgb.on {
+            // wOnSGB is what CheckSGB decided; the four palettes and the cell
+            // map are what the game sent afterwards.
+            writeln!(out, "G {} onsgb {} players {} mask {} pal {:04x} {:04x} {:04x} {:04x} attr {:016x}",
+                FRAME, gb.work_ram[0x0f1b], gb.sgb.players, gb.sgb.mask,
+                gb.sgb.pal[1], gb.sgb.pal[5], gb.sgb.pal[9], gb.sgb.pal[13],
+                fnv(gb.sgb.attr.iter().copied())).unwrap();
+        }
         harness_wide(gb, "X", FRAME, true);
         if SAMPLE_EVERY != 0 && SAMPLE_COUNT < 0 { SAMPLE_COUNT = 0; SAMPLE_INDEX = 0; }
 
@@ -611,6 +635,13 @@ fn main() {
     // The halted dispatch cycle is CGB/AGB behaviour; the movie needs it, a DMG
     // comparison must not have it.
     gb.agb = std::env::var("PG_AGB").is_ok();
+    // PG_SGB makes the machine an SGB: the game then finds it with CheckSGB and
+    // sends its own palettes.  Off by default, so every tape here runs the
+    // machine it has always run.
+    gb.sgb.on = std::env::var("PG_SGB").is_ok();
+    // The machine stays an SGB either way; this is the display toggle the
+    // window binds to C.
+    gb.sgb.show = std::env::var("PG_SGB_GBC").is_err();
     if let Ok(p) = std::env::var("PG_HANDOFF") {
         let text = std::fs::read_to_string(p).unwrap();
         let mut num = |k: &str| -> u64 {
