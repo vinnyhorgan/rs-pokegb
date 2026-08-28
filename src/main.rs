@@ -219,14 +219,6 @@ impl Gb {
         [self.io[259], self.io[260]] = v.to_le_bytes();
     }
 
-    // FF00's low nibble is not computed when the CPU reads it: the matrix is
-    // wired to the register continuously, and a bit falling from 1 to 0 -- a key
-    // pressed, or a line becoming selected over a key already held -- raises the
-    // joypad interrupt.  Pokemon never enables it, but SameBoy still sets the
-    // flag, so IF only matches if this does too.
-    // 1 through v-blank, then 2 while OAM is scanned, 3 until the last pixel of
-    // the line leaves the fetcher, 0 for the rest of it.  Pokemon polls this for
-    // H-blank in the wavy screen effect.
     // A read with no side effects at all -- no clock, no PPU catch-up.  OAM DMA
     // reads this way because it runs beside the CPU rather than through it.
     fn peek(&self, addr: u16) -> u8 {
@@ -242,7 +234,8 @@ impl Gb {
     }
 
     // Mode 0 for the first three dots of a line, then the OAM scan, then mode 3
-    // until the last pixel has left the fetcher, then mode 0 again.
+    // until the last pixel has left the fetcher, then mode 0 again.  Pokemon
+    // polls this for h-blank in the wavy screen effect.
     fn stat_mode(&self) -> u8 {
         if self.io[LCDC] & 128 == 0 {
             // A dark panel reports mode 0, whatever the counters say
@@ -262,6 +255,11 @@ impl Gb {
         }
     }
 
+    // FF00's low nibble is not computed when the CPU reads it: the matrix is
+    // wired to the register continuously, and a bit falling from 1 to 0 -- a key
+    // pressed, or a line becoming selected over a key already held -- raises the
+    // joypad interrupt.  Pokemon never enables it, but SameBoy still sets the
+    // flag, so IF only matches if this does too.
     fn update_joyp(&mut self) {
         let prev = self.io[256] & 15;
         let k = self.keys.map(|k| k as u8);
