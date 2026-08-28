@@ -1276,8 +1276,8 @@ impl Gb {
                     self.rotate(op, false);
                 }
 
-                0xE0 | 0xE2 | 0xEA | 0xF0 | 0xFA => {
-                    // LD A, (FF00 + u8) / LD A, (u16)
+                0xE0 | 0xE2 | 0xEA | 0xF0 | 0xF2 | 0xFA => {
+                    // LD A, (FF00 + u8) / LD A, (FF00 + C) / LD A, (u16)
                     // LD (FF00 + u8), A / LD (FF00 + C), A / LD (u16), A
                     let load = opcode & 16 != 0;
                     let addr = if opcode & 8 != 0 {
