@@ -22,6 +22,17 @@ const MODE2_DOT: u16 = 4;
 const MODE3_DOT: u16 = 84;
 // The dot the fetcher and the two pixel FIFOs actually start turning on.
 const MODE3_START: u16 = 91;
+// The dot mode 3 takes the VRAM bus on -- one before stat_mode() calls it mode
+// 3.  Measured, not derived: with the lock starting at MODE3_DOT the SGB tape
+// leaves twelve bytes of a tile clear in the wrong state, and moving it one dot
+// earlier closes all of them.  A write is committed on the dot the CPU's write
+// cycle began, and by the time mem8 tests for the lock, tick() has already
+// moved the dot on; that reading fits, but the tape is what settles it.
+//
+// The tape cannot separate this from MODE3_DOT - 2 or - 3: no write in it lands
+// in the dots between.  It pins the edge to within two dots and no further, and
+// nothing here should pretend otherwise.
+const VRAM_LOCK_DOT: u16 = MODE3_DOT - 1;
 // Where the counter restarts when the LCD is switched back on: seven dots short
 // of a line boundary, so that the first LY move lands a full line later.
 const LCD_START_DOT: u16 = 7;
@@ -278,6 +289,18 @@ impl Gb {
         }
     }
 
+    // Whether the PPU is holding the VRAM bus against the CPU.  Close to
+    // stat_mode() == 3 and deliberately not written in terms of it: STAT is a
+    // register with its own quirks -- it reads 0 through an OAM DMA and on the
+    // line the LCD came back on -- while this is about who owns the bus, and
+    // the two only happen to coincide.
+    fn vram_locked(&self) -> bool {
+        self.io[LCDC] & 128 != 0
+            && self.line <= 143
+            && self.ppu_dot >= VRAM_LOCK_DOT
+            && (self.mode3_end == 0 || self.ppu_dot < self.mode3_end)
+    }
+
     // FF00's low nibble is not computed when the CPU reads it: the matrix is
     // wired to the register continuously, and a bit falling from 1 to 0 -- a key
     // pressed, or a line becoming selected over a key already held -- raises the
@@ -407,10 +430,22 @@ impl Gb {
 
             4 => {
                 let a = a & 8191;
-                if write {
-                    self.video_ram[a] = val;
+                // Mode 3 belongs to the PPU: it holds the VRAM bus for the whole
+                // of it, so a write from the CPU is dropped and a read comes
+                // back as 0xFF.  Blue's DMG path only ever touches VRAM in
+                // v-blank, which is why no tape here needed this for so long;
+                // the SGB path clears tiles with the LCD still drawing.
+                //
+                // Only the CPU is blocked.  The fetcher reads through vram()
+                // and the OAM DMA through peek(), and neither is on this bus.
+                if self.vram_locked() {
+                    0xFF
+                } else {
+                    if write {
+                        self.video_ram[a] = val;
+                    }
+                    self.video_ram[a]
                 }
-                self.video_ram[a]
             }
 
             5 => {

@@ -522,12 +522,14 @@ fn harness_step(gb: &mut Gb) {
         };
         // On an SGB the panel carries the game's own palettes, so classifying
         // it by brightness says nothing.  The shade the PPU produced is kept
-        // separately, and that is what SameBoy's screen_buffer holds.
-        let sh = if gb.sgb.on {
-            fnv(gb.sgb.shade.iter().map(|s| s & 3))
-        } else {
-            fnv(gb.screen.iter().map(|p| shade(*p)))
+        // separately, and that is what SameBoy's screen_buffer holds.  Every
+        // instrument that reduces the frame to four values reads it through
+        // here -- getting this right in the hash and wrong in the dump costs an
+        // afternoon of chasing a difference that is not in the emulator.
+        let shade_at = |i: usize| -> u8 {
+            if gb.sgb.on { gb.sgb.shade[i] & 3 } else { shade(gb.screen[i]) }
         };
+        let sh = fnv((0..23040).map(shade_at));
         if RGBA_ON {
             let mut h = RGBA_HASH;
             for p in gb.screen.iter() {
@@ -557,7 +559,7 @@ fn harness_step(gb: &mut Gb) {
             let hi: i64 = std::env::var("PG_SDUMP_TO").ok()
                 .and_then(|v| v.parse().ok()).unwrap_or(lo);
             if FRAME >= lo && FRAME <= hi {
-                let v: Vec<u8> = gb.screen.iter().map(|p| shade(*p)).collect();
+                let v: Vec<u8> = (0..23040).map(shade_at).collect();
                 std::fs::write(format!("sdump_{}.bin", FRAME), &v).unwrap();
             }
         }
@@ -568,6 +570,22 @@ fn harness_step(gb: &mut Gb) {
         if let Ok(w) = std::env::var("PG_WDUMP") {
             if FRAME == w.parse::<i64>().unwrap() {
                 std::fs::write("wdump.bin", &gb.work_ram[0..8192]).unwrap();
+            }
+        }
+        if std::env::var("PG_VLOG").is_ok() {
+            static mut PREVV: [u8; 8192] = [0; 8192];
+            static mut ARMED: bool = false;
+            if !ARMED { PREVV = gb.video_ram; ARMED = true; }
+            for i in 0..8192 {
+                if PREVV[i] != gb.video_ram[i] {
+                    eprintln!("V {} {:04x} {:02x}->{:02x}", FRAME, 0x8000 + i, PREVV[i], gb.video_ram[i]);
+                    PREVV[i] = gb.video_ram[i];
+                }
+            }
+        }
+        if let Ok(w) = std::env::var("PG_VDUMP") {
+            if FRAME == w.parse::<i64>().unwrap() {
+                std::fs::write("vdump.bin", &gb.video_ram).unwrap();
             }
         }
         let ah = fnv(gb.io[272..320].iter().copied());
@@ -592,7 +610,7 @@ fn harness_step(gb: &mut Gb) {
         if DUMP.contains(&FRAME) {
             for y in 0..144 {
                 let row: String = (0..160)
-                    .map(|x| (b'0' + shade(gb.screen[y * 160 + x])) as char)
+                    .map(|x| (b'0' + shade_at(y * 160 + x)) as char)
                     .collect();
                 writeln!(out, "| {row}").unwrap();
             }
