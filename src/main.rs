@@ -381,7 +381,12 @@ impl Gb {
         self.r16(if i == 3 { 2 } else { i })
     }
 
-    fn present(&mut self) {
+    // `incomplete` marks a frame that is not a drawn one: the refresh that keeps
+    // the cadence while the LCD is dark, and the one forced out when it comes
+    // back on after a long gap.  SameBoy calls both of those v-blanks too --
+    // GB_VBLANK_TYPE_LCD_OFF and _ARTIFICIAL -- and passes the same distinction
+    // into GB_sgb_render, where it decides whether the SGB takes a new picture.
+    fn present(&mut self, incomplete: bool) {
         // A DMG's panel is only driven while the LCD is on, and the PPU throws
         // the first frame away after it is switched back on.  Both show as a
         // blank white screen rather than as whatever was drawn last.
@@ -395,7 +400,7 @@ impl Gb {
         }
         self.screen = self.frame_buffer;
         if self.sgb.on {
-            self.sgb_present();
+            self.sgb_present(incomplete);
         }
         self.presented = true;
         self.since_present = 0;
@@ -484,7 +489,7 @@ impl Gb {
                         // first frame the PPU draws.  If the off period ran past a
                         // frame boundary the screen owes one blank frame first.
                         if self.since_present > 10 * 456 {
-                            self.present();
+                            self.present(true);
                         }
                         self.blank_frame = true;
                         self.lcd_first = true;
@@ -1015,7 +1020,7 @@ impl Gb {
                 }
                 if self.ppu_dot == VBLANK_DOT && ly == 144 {
                     self.io[IF] |= 1;
-                    self.present();
+                    self.present(false);
                     self.blank_frame = false;
                     self.window_line = 255;
                     self.wy_trig = false;
@@ -1093,7 +1098,7 @@ impl Gb {
                 // The blank panel is still refreshed on the same cadence a drawn
                 // frame would be, so the window keeps its pace with the LCD off.
                 if self.since_present >= 70224 {
-                    self.present();
+                    self.present(true);
                 }
             }
             if self.dma_dest != 0xA1 {
@@ -1713,7 +1718,7 @@ impl Gb {
     }
 
     // Once a frame, after the PPU has finished drawing it.
-    fn sgb_present(&mut self) {
+    fn sgb_present(&mut self, incomplete: bool) {
         if self.sgb.xfer != 0 {
             self.sgb.xfer -= 1;
             if self.sgb.xfer == 0 && self.sgb.dest == 3 {
@@ -1733,8 +1738,9 @@ impl Gb {
                 }
             }
         }
-        // MASK_FREEZE is the only mode that stops the screen being taken.
-        if self.sgb.mask != 1 {
+        // MASK_FREEZE is the only mode that stops the screen being taken -- and
+        // a frame that was never drawn, which is not a picture to take.
+        if self.sgb.mask != 1 && !incomplete {
             self.sgb.frozen = self.sgb.shade;
         }
         if !self.sgb.show {
