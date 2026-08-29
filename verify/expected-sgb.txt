@@ -1,7 +1,7 @@
 108 blocks from SameBoy, 102 from rs-pokegb, 6684672 instructions in common
 identical over 101 full blocks (6619136 instructions), then one side ran out 36187 into block 101
 -- per frame, at 0x2024: 2170 samples in common
-   F screen         2168/2170 identical   differs at [271, 1155]
+   F screen         2170/2170 identical
    T vram           2170/2170 identical
    O oam            2170/2170 identical
    R video regs     2170/2170 identical
@@ -18,11 +18,9 @@ identical over 101 full blocks (6619136 instructions), then one side ran out 361
    pal   palettes in play       2170/2170 identical
    attr  attribute map          2170/2170 identical
    ram   transferred palettes   2170/2170 identical
-   eff   rendered shades        2168/2170 identical
-         first differing frames: 271 1155
+   eff   rendered shades        2170/2170 identical
    recv  packet receiver        2170/2170 identical
-   rgb   colour frame           2121/2123 identical   (from 48; 47 earlier frames are SameBoy's SGB intro)
-         first differing frames: 271 1155
+   rgb   colour frame           2123/2123 identical   (from 48; 47 earlier frames are SameBoy's SGB intro)
 -- what the tape exercised
    pal   5 distinct values
    attr  4 distinct values

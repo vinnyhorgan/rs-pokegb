@@ -77,12 +77,6 @@ step python3 "$HERE/compare_sgb.py" "$WORK/sb/state.txt" "$WORK/rs/state.txt"
 
 # Deterministic, so the whole summary is checked in: this catches a comparison
 # quietly covering less than it used to while still printing "identical".
-#
-# Unlike the other tapes this one does not pass yet: two frames of 2170 differ,
-# and they are named in plan.md 8.5.  So the summary is pinned to what is
-# currently true, and the two questions are kept apart -- "did anything change"
-# and "is it finished".  A regression moves the summary; the open frames do not.
-MATCHED=1
 if [ "$FRAMES" -eq 2170 ]; then
     echo
     echo "== against verify/expected-sgb.txt"
@@ -90,18 +84,10 @@ if [ "$FRAMES" -eq 2170 ]; then
         echo "summary matches"
     else
         echo "summary differs from verify/expected-sgb.txt (above)"
-        MATCHED=0
         FAIL=1
     fi
 fi
 
 echo
-if [ $FAIL -eq 0 ]; then
-    echo "PASS"
-elif [ $MATCHED -eq 1 ]; then
-    echo "FAIL -- frames 271 and 1155, the two open items in plan.md 8.5."
-    echo "        Nothing else moved: the summary still matches expected-sgb.txt."
-else
-    echo "FAIL -- and the summary moved.  Something regressed; diff above."
-fi
+if [ $FAIL -eq 0 ]; then echo "PASS"; else echo "FAIL"; fi
 exit $FAIL
