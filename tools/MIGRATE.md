@@ -48,6 +48,33 @@ About 17 MB, nearly all of it the one Red ACE movie. Drop `*.bk2` to the two
 that are actually used (`mrwint-pokemonblue.bk2`,
 `casualpokeplayer-pokemonblue-geg.bk2`) and it is under 2 MB.
 
+## Claude Code's own state
+
+Memory and settings for this workspace, 11 KB:
+
+```sh
+tar czf ~/claude-blue.tar.gz -C ~ \
+    .claude/CLAUDE.md .claude/settings.json \
+    .claude/projects/-home-dvh-blue/memory
+```
+
+There is no `memory/` under `-home-dvh-blue-rs-pokegb`; that directory holds a
+session transcript and nothing else. To take every project's memories rather
+than this one's — 72 files, 56 KB:
+
+```sh
+cd ~ && tar czf ~/claude-all.tar.gz .claude/CLAUDE.md .claude/settings.json \
+    $(find .claude/projects -maxdepth 2 -name memory -type d)
+```
+
+**Those directory names encode absolute paths.** `-home-dvh-blue` is
+`/home/dvh/blue`. If the new machine's user is not `dvh`, rename them or the
+memories silently never load:
+
+```sh
+cd ~/.claude/projects && for d in -home-dvh-*; do mv -- "$d" "${d/-home-dvh-/-home-$USER-}"; done
+```
+
 ## What must NOT be copied
 
 `target/`, `verify/work/`, `verify/tas/run*/` — 4.1 GB of build output and run
