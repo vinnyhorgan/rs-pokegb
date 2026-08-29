@@ -31,8 +31,14 @@ init and colours the whole run on the answer; C only picks which of the two
 palettes gets drawn. The border is not implemented: it needs a 256×224 window,
 and the transfers that carry it are received and dropped.
 
-**The SGB path is not verified against SameBoy.** Everything under *Accuracy*
-below is the non-SGB machine, which is what every tape here runs.
+**The SGB path is verified against SameBoy too, and it is the one comparison
+that can see a colour** — every other tape here reduces the panel to four
+shades, so a palette could be wrong in all of them and nothing would fail. One
+was: for months every pixel that was not black or white came out slightly off,
+because the 15-bit channels were scaled by bit replication where an SGB uses a
+correction curve. `verify/sgb.sh` is the tape and it now agrees with SameBoy on
+the palettes, the attribute map, the packet receiver and 2121 of 2123 colour
+frames; the two that differ are named in `plan.md` §8.5.
 
 ## Accuracy
 

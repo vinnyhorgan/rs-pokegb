@@ -161,6 +161,46 @@ analog half of SameBoy's APU (band-limited resampling, DAC discharge, the
 is a reconstruction of what a console's analog output stage does to the signal,
 not emulation of the Game Boy, and a `rand()` cannot be matched.
 
+## The SGB tape
+
+`verify/sgb.sh` replays the same `walk.txt` on `sameboy_tester --sgb` against
+`GB_MODEL_SGB2`, and it is the only comparison in this repository that can see a
+**colour**. Everything above — every column, on every tape — reduces the panel
+to four shades, so a palette can be wrong in all of them and nothing fails.
+
+Turning the SGB on is not a display option: `wOnSGB` becomes 1 and the game
+takes its border and palette transfer path, so this is a different execution
+from the DMG tape, not the same one in colour. That is why it is worth running,
+and it is why it found a fault two other tapes could not — Blue's DMG path only
+touches VRAM in v-blank, and its SGB path clears tiles with the LCD still
+drawing, which is how a missing mode-3 bus lock stayed invisible through
+34 million and then a billion instructions of lockstep.
+
+The extra columns, all written by `sb_sgb_state` and `harness_sgb` in the same
+format:
+
+| column | what |
+|---|---|
+| `pal` | the four palettes in play, as `PAL_SET` left them |
+| `attr` | one palette index per 8×8 cell, as `ATTR_BLK` left them |
+| `ram` | all 512 palettes `PAL_TRN` transferred *through the screen* |
+| `eff` | the shades actually rendered — what `MASK_FREEZE` holds up |
+| `recv` | the packet receiver: three ready flags, bit index, partial command, mask mode, transfer countdown and destination, player count |
+| `rgb` | the finished 160×144 colour frame |
+
+Two frames of 2170 differ and both are the LCD re-enable transient; `plan.md`
+§8.5 has them. The `rgb` column is compared from frame 48, where SameBoy stops
+painting its own SGB intro over the game — that animation is SNES boot-program
+output, and rs-pokegb has no boot ROM, which is the premise of the `$100`
+handoff every tape here uses. The gate is read out of SameBoy's own
+`intro_animation` rather than hard-coded, and the skipped frames are counted and
+named in the summary rather than quietly dropped.
+
+The border is out of scope by decision. Blue ships one
+(`data/sgb/sgb_border.asm`) and `CHR_TRN`/`PCT_TRN` carry it, but drawing it
+needs a 256×224 window; the transfers are counted down and dropped, and the
+tester is put in `GB_BORDER_NEVER` so both sides render 160×144.
+
 ## What it took to get here
 
 * **The object fetch penalty.** The background fetcher stops for six dots per
