@@ -380,6 +380,40 @@ static mut SAMPLE_INDEX: i64 = 0;
 
 // Hashes are taken at PC 0x2024 -- the top of Pokemon's v-blank handler, which
 // is a point both emulators reach in the same instruction, unlike "a frame".
+// Everything the SGB colours Blue with, once a frame, in the format
+// Tester/main.c's sb_sgb_state writes -- one hash per region, so a failure
+// names the region instead of just saying the screen is wrong.
+//
+// `rgb` is the only column in this repository that can see a colour at all.
+// Every other column of every other tape reduces the panel to four shades, so
+// a palette could be wrong in all of them and nothing would fail.
+fn harness_sgb(gb: &Gb) -> String {
+    let mut ph = FNV0;
+    for v in gb.sgb.pal.iter() {
+        ph = fnv_into(ph, [*v as u8, (*v >> 8) as u8].into_iter());
+    }
+    let mut nh = FNV0;
+    for v in gb.sgb.ram_pal.iter() {
+        nh = fnv_into(nh, [*v as u8, (*v >> 8) as u8].into_iter());
+    }
+    let ah = fnv(gb.sgb.attr.iter().copied());
+    // Three channels, not the packed word: SameBoy's tester packs
+    // r<<24|g<<16|b<<8 and this packs 0xFF<<24|r<<16|g<<8|b, so hashing the
+    // words compares the two packings and never the colour.
+    let ch = fnv(gb.screen.iter().flat_map(|p| [(*p >> 16) as u8, (*p >> 8) as u8, *p as u8]));
+    let eh = fnv(gb.sgb.frozen.iter().map(|s| s & 3));
+    // The receiver itself.  `disable_commands` is SameBoy's GBS-player flag and
+    // is never set for a cartridge, so it goes in as a constant zero to keep
+    // the two hashes over the same fields in the same order.
+    let mut mh = fnv(([
+        gb.sgb.mask, gb.sgb.xfer, gb.sgb.dest, gb.sgb.players, gb.sgb.player,
+        gb.sgb.ready_pulse as u8, gb.sgb.ready_write as u8, gb.sgb.ready_stop as u8, 0,
+        gb.sgb.bits as u8, (gb.sgb.bits >> 8) as u8,
+    ]).into_iter());
+    mh = fnv_into(mh, gb.sgb.cmd.iter().copied());
+    format!("pal {ph:016x} attr {ah:016x} ram {nh:016x} rgb {ch:016x} eff {eh:016x} recv {mh:016x}")
+}
+
 fn harness_step(gb: &mut Gb) {
     tas_clock(gb);
     unsafe {
@@ -482,7 +516,14 @@ fn harness_step(gb: &mut Gb) {
             else if r < 60 && g < 60 && bl < 60 { 3 }
             else if r + g + bl > 330 { 1 } else { 2 }
         };
-        let sh = fnv(gb.screen.iter().map(|p| shade(*p)));
+        // On an SGB the panel carries the game's own palettes, so classifying
+        // it by brightness says nothing.  The shade the PPU produced is kept
+        // separately, and that is what SameBoy's screen_buffer holds.
+        let sh = if gb.sgb.on {
+            fnv(gb.sgb.shade.iter().map(|s| s & 3))
+        } else {
+            fnv(gb.screen.iter().map(|p| shade(*p)))
+        };
         if RGBA_ON {
             let mut h = RGBA_HASH;
             for p in gb.screen.iter() {
@@ -531,12 +572,7 @@ fn harness_step(gb: &mut Gb) {
         writeln!(out, "F {} {:016x} div {:02x} divc {:04x} rng {:02x} {:02x}",
             FRAME, sh, gb.io[260], gb.div(), gb.io[467], gb.io[468]).unwrap();
         if gb.sgb.on {
-            // wOnSGB is what CheckSGB decided; the four palettes and the cell
-            // map are what the game sent afterwards.
-            writeln!(out, "G {} onsgb {} players {} mask {} pal {:04x} {:04x} {:04x} {:04x} attr {:016x}",
-                FRAME, gb.work_ram[0x0f1b], gb.sgb.players, gb.sgb.mask,
-                gb.sgb.pal[1], gb.sgb.pal[5], gb.sgb.pal[9], gb.sgb.pal[13],
-                fnv(gb.sgb.attr.iter().copied())).unwrap();
+            writeln!(out, "G {} {}", FRAME, harness_sgb(gb)).unwrap();
         }
         harness_wide(gb, "X", FRAME, true);
         if SAMPLE_EVERY != 0 && SAMPLE_COUNT < 0 { SAMPLE_COUNT = 0; SAMPLE_INDEX = 0; }
@@ -775,6 +811,41 @@ fn main() {
             // white until the first frame drawn from the top.
             gb.blank_frame = true;
             gb.screen = [0xffffffff; 23040];
+        }
+        // The SGB half of the machine.  Without this, rs-pokegb has to assume
+        // where a real SGB's boot program left the receiver -- ready_pulse
+        // starts true for exactly that reason -- and the palettes it starts on
+        // are a hand-written grey ramp rather than the ones the SNES set.  The
+        // handoff replaces both guesses with the measured values.
+        if let Some(l) = text.lines().find(|l| l.starts_with("sgb ")) {
+            let v: Vec<i64> = l[4..].split_whitespace().map(|x| x.parse().unwrap()).collect();
+            let g = &mut gb.sgb;
+            g.ready_pulse = v[0] != 0;
+            g.ready_write = v[1] != 0;
+            g.ready_stop = v[2] != 0;
+            // v[3] is SameBoy's disable_commands, set only by its GBS player.
+            assert!(v[3] == 0, "handoff sgb: disable_commands set");
+            g.bits = v[4] as u16;
+            g.players = v[5] as u8;
+            g.player = v[6] as u8;
+            g.mask = v[7] as u8;
+            g.xfer = v[8] as u8;
+            g.dest = v[9] as u8;
+            g.cmd.copy_from_slice(&bytes("sgbcmd"));
+            g.attr.copy_from_slice(&bytes("sgbattr"));
+            let words = |k: &str| -> Vec<u16> {
+                let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();
+                let h = &l[k.len() + 1..];
+                (0..h.len() / 4).map(|i| u16::from_str_radix(&h[i * 4..i * 4 + 4], 16).unwrap()).collect()
+            };
+            g.pal.copy_from_slice(&words("sgbpal"));
+            g.ram_pal.copy_from_slice(&words("sgbram"));
+            let digits = |k: &str| -> Vec<u8> {
+                let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();
+                l[k.len() + 1..].bytes().map(|c| c - b'0').collect()
+            };
+            g.shade.copy_from_slice(&digits("sgbscreen"));
+            g.frozen.copy_from_slice(&digits("sgbeff"));
         }
         // the movie's held set for the frame the snapshot was taken in
         unsafe { tas_apply(&mut gb, HWFRAME) };

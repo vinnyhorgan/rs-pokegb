@@ -1720,13 +1720,22 @@ impl Gb {
     }
 }
 
-// 15-bit BGR to the same 0xAABBGGRR word PALETTE holds.  SameBoy's
-// scale_channel: the five bits repeat into the low three, so 31 reaches 255.
+// 15-bit BGR to the same 0xAABBGGRR word PALETTE holds.
+//
+// Not `(v << 3) | (v >> 2)`.  That is SameBoy's scale_channel, which it uses
+// only with colour correction switched off; an SGB goes through
+// scale_channel_with_curve_sgb instead, and its tester asks for
+// GB_COLOR_CORRECTION_EMULATE_HARDWARE.  The two agree at 0 and at 31 and
+// nowhere else -- 3 is 24 one way and 9 the other -- so the naive version looks
+// right in every screenshot and is wrong in every pixel that is not black or
+// white.  This is the table from Core/display.c, verbatim.
+const SGB_CURVE: [u8; 32] = [
+    0, 2, 5, 9, 15, 20, 27, 34, 42, 50, 58, 67, 76, 85, 94, 104,
+    114, 123, 133, 143, 153, 163, 173, 182, 192, 202, 211, 220, 229, 238, 247, 255,
+];
+
 fn sgb_rgb(c: u16) -> u32 {
-    let ch = |v: u16| {
-        let v = (v & 31) as u32;
-        (v << 3) | (v >> 2)
-    };
+    let ch = |v: u16| SGB_CURVE[(v & 31) as usize] as u32;
     0xFF000000 | (ch(c >> 10) << 16) | (ch(c >> 5) << 8) | ch(c)
 }
 
