@@ -736,7 +736,24 @@ fn main() {
         gb.work_ram[0..0x2000].copy_from_slice(&bytes("wram"));
         // SameBoy stamps the snapshot with cycles since its v-blank callback, so
         // the dot it names is measured from the point rs-pokegb calls present().
-        gb.ppu_dot = (num("dot") as u16 + VBLANK_DOT - 1) % 456 + 1;
+        //
+        // Except on an SGB, where that callback is not the same point.  A DMG
+        // calls it at the v-blank itself -- dot VBLANK_DOT of line 144 -- and
+        // an SGB at the line boundary, because GB_sgb_render drives it from
+        // elsewhere in the frame.  So the rotation is a whole VBLANK_DOT - 1
+        // shorter, and loading the DMG one leaves the PPU four dots out of
+        // phase: the run then desyncs the way plan.md 10 describes, with a
+        // perfect CPU trace and VRAM quietly wrong wherever mode 3 lands on a
+        // write.  Swept against the block hash, which is the only way a dot has
+        // ever been established here.
+        //
+        // Measured at the $100 snapshot, and true of that snapshot.  It is not
+        // a model constant: at a mid-frame snapshot the counter is stale by a
+        // different amount again, because SameBoy runs its display lazily.
+        assert!(!gb.sgb.on || gb.pc == 0x100,
+            "the SGB dot rotation was measured at the $100 handoff and holds only there");
+        let rot = if gb.sgb.on { 0 } else { VBLANK_DOT - 1 };
+        gb.ppu_dot = (num("dot") as u16 + rot) % 456 + 1;
         gb.line = gb.io[LY];
         // The cartridge: which banks are selected, what the battery holds, and
         // the frame already on the panel.
