@@ -387,9 +387,11 @@ impl Gb {
         // blank white screen rather than as whatever was drawn last.
         if self.blank_frame || self.io[LCDC] & 128 == 0 {
             self.frame_buffer = [0xffffffff; 23040];
-            if self.sgb.on {
-                self.sgb.shade = [0; 23040];
-            }
+            // The SGB's own screen is deliberately not blanked with it.  A DMG
+            // panel goes white because nothing is driving it; the SGB is a
+            // separate framebuffer on the other side of the link, and it holds
+            // whatever the PPU last handed over.  SameBoy guards this whole
+            // branch with !GB_is_sgb for the same reason.
         }
         self.screen = self.frame_buffer;
         if self.sgb.on {
