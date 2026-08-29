@@ -1449,8 +1449,13 @@ struct Sgb {
     // 0 none, 1 freeze, 2 black, 3 colour 0.
     mask: u8,
     // Frames left until a VRAM transfer completes, and what it is for.
+    // `dest` is SameBoy's transfer_dest_t: 0 low tiles, 1 high tiles, 2 border
+    // data, 3 palettes, 4 attributes.  Only 3 is acted on here -- the border is
+    // out of scope -- but the field is tracked exactly rather than reduced to a
+    // bool, so the receiver's state can be compared to SameBoy's field for
+    // field instead of through a lossy summary of it.
     xfer: u8,
-    palettes_pending: bool,
+    dest: u8,
     // The screen as palette indices -- what the SGB actually sees, and what a
     // transfer reads back.  `frozen` is what MASK_FREEZE holds up.
     shade: [u8; 23040],
@@ -1488,7 +1493,7 @@ impl Sgb {
             ],
             mask: 0,
             xfer: 0,
-            palettes_pending: false,
+            dest: 0,
             shade: [0; 23040],
             frozen: [0; 23040],
         }
@@ -1640,7 +1645,7 @@ impl Gb {
             // PAL_TRN: 4KB of palette data, read off the screen three frames on.
             0x0B => {
                 self.sgb.xfer = 3;
-                self.sgb.palettes_pending = true;
+                self.sgb.dest = 3;
             }
             // MLT_REQ: how many controllers to report.  Three is not a count.
             0x11 => {
@@ -1653,9 +1658,13 @@ impl Gb {
             // CHR_TRN and PCT_TRN: the border.  The transfer still has to be
             // counted down and consumed, or the next PAL_TRN reads a screen the
             // game had already moved on from.
-            0x13 | 0x14 => {
+            0x13 => {
                 self.sgb.xfer = 3;
-                self.sgb.palettes_pending = false;
+                self.sgb.dest = c[1] & 1;
+            }
+            0x14 => {
+                self.sgb.xfer = 3;
+                self.sgb.dest = 2;
             }
             // MASK_EN: hold the screen still, black it out, or flatten it to
             // colour 0 while the game sets up a transfer.
@@ -1670,7 +1679,7 @@ impl Gb {
     fn sgb_present(&mut self) {
         if self.sgb.xfer != 0 {
             self.sgb.xfer -= 1;
-            if self.sgb.xfer == 0 && self.sgb.palettes_pending {
+            if self.sgb.xfer == 0 && self.sgb.dest == 3 {
                 // The SGB reads the transfer off the screen, not out of the
                 // packet: 0x100 cells of 8x8 at two bits a pixel is 4KB, and
                 // that 4KB is 512 palettes of four 15-bit colours.
