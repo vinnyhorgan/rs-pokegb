@@ -543,6 +543,19 @@ impl Gb {
                         self.ppu_run(self.cycles.wrapping_sub(1));
                     }
                     self.io[a & 511] = val;
+                    // A write to LCDC or WY makes the LCD compare WY against the
+                    // line again, on top of the comparison every line makes at
+                    // its OAM scan.  It is how the window can be armed by a line
+                    // the scan has already passed -- and, because the flag then
+                    // survives the window being switched off, how a frame that
+                    // draws no window at all can still be changed by one.
+                    if (addr == 0xFF40 || addr == 0xFF4A)
+                        && self.io[LCDC] & 128 != 0
+                        && self.io[LCDC] & 32 != 0
+                        && self.line == self.io[WY]
+                    {
+                        self.wy_trig = true;
+                    }
                 }
 
                 if addr == 0xFF00 {
@@ -1022,6 +1035,11 @@ impl Gb {
                     // the lines it lands past 143 are simply not drawn.
                     if self.line == 0 {
                         self.lcd_line = 0;
+                        // The armed window is disarmed here, at the end of line
+                        // 153 -- not at v-blank.  A write that arms it during
+                        // v-blank is therefore forgotten before the next frame
+                        // starts, and one on line 143 still holds to the end.
+                        self.wy_trig = false;
                     } else if self.line <= 144 {
                         self.lcd_line = self.lcd_line.wrapping_add(1);
                         // And this is where the SGB's picture is taken: when the
@@ -1044,10 +1062,13 @@ impl Gb {
                     self.io[LY] = 0;
                 }
                 let ly = self.line;
-                // WY is compared once a line, at the top of the OAM scan, and the
-                // answer holds until v-blank: lowering WY mid-frame does nothing
-                // until the line it names comes round again.
-                if self.ppu_dot == MODE2_DOT && self.io[LCDC] & 32 != 0 && ly == self.io[WY] {
+                // WY is compared once a line, at the top of the OAM scan, and only
+                // on the lines that are drawn.  The answer holds for the rest of
+                // the frame: lowering WY mid-frame does nothing until the line it
+                // names comes round again.
+                if self.ppu_dot == MODE2_DOT && ly < 144 && self.io[LCDC] & 32 != 0
+                    && ly == self.io[WY]
+                {
                     self.wy_trig = true;
                 }
                 if self.ppu_dot == VBLANK_DOT && ly == 144 {
@@ -1057,7 +1078,6 @@ impl Gb {
                     }
                     self.blank_frame = false;
                     self.window_line = 255;
-                    self.wy_trig = false;
                 }
                 // Mode 2 walks OAM two dots to an object and keeps what it
                 // finds; the rest of the line draws from that list, not from
