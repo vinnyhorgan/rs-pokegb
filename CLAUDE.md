@@ -8,6 +8,14 @@ frames of MrWint's world-record TAS. `plan.md` §0 has the numbers.
 That property is the entire value of this repository. It took weeks to reach and
 one careless commit to lose. Everything below exists to protect it.
 
+There is a third tape, and it is the one that does not pass yet: `verify/sgb.sh`
+runs the game as a Super Game Boy, and it is the only thing here that can see a
+**colour**. It is 2170/2170 on the palettes, the attribute map and the packet
+receiver, and 2121/2123 on the colour frame. `plan.md` §8.5 names the two frames
+and everything known about them. It is also worth reading for what it found: for
+months every pixel that was not black or white was the wrong colour, and no
+other tape could have noticed, because they all reduce the panel to four shades.
+
 ## The invariant
 
 **Never commit a change without measuring both tapes.** Not one. Both.
@@ -29,6 +37,8 @@ report prettier, and the comparison scripts already account for them.
 ```
 verify/build.sh                                     regenerate + build harness
 verify/quick.sh                                     DMG, rs side only     ~25 s
+verify/sgb.sh --rs-only                             SGB colour, rs side   ~15 s
+verify/sgb.sh ~/blue/SameBoy                        SGB colour, both      ~2 min
 verify/run.sh ~/blue/SameBoy                        DMG, everything      ~7 min
 verify/tas/deep.sh --rs-only 42000                  AGB, 13 cols + lockstep  ~70 s
 verify/tas/deep.sh --rs-only                        AGB, whole movie      ~9 min
@@ -37,7 +47,10 @@ verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin  ~25 min
 ```
 
 Iterate on `quick.sh` + `deep.sh --rs-only 42000` — between them, about 90
-seconds covers the first instance of every fault class found so far. Run the
+seconds covers the first instance of every fault class found so far. Add
+`sgb.sh --rs-only` if the change is anywhere near the PPU's buses or the
+palettes: it is the only tape that reaches a VRAM access outside v-blank, and
+the only one that can tell a wrong colour from a right one. Run the
 full `run.sh` and `replay.sh` before believing any final number: `run.sh` also
 checks the APU event stream, the LCD flashes, the rendered audio, and diffs its
 own summary against the checked-in `verify/expected.txt`. Both exit non-zero on
@@ -108,8 +121,12 @@ from `src/main.rs`; the pairs write the same format so their outputs diff.
 | `SB_BLOCK` / `PG_BLOCK` | the same record, hashed per 65536 instructions — the cheap full-run lockstep |
 | `SB_HASH` / `PG_HWFRAMES` | the thirteen-column frame hash |
 | `SB_SDUMP` / `PG_SDUMP` | one byte per pixel, one file per frame |
-| `PG_CDUMP` / `PG_CDUMP_TO` | the frame as a PPM, in the colours the window would show — the only instrument that can see a palette at all, since everything else reduces to four shades |
-| `PG_SGB`, `PG_SGB_GBC` | make the machine an SGB; draw it with the GBC palette instead. No `SB_` pair yet — nothing here compares the SGB against SameBoy |
+| `PG_CDUMP_TO`, `PG_SDUMP_TO`, `SB_CDUMP_TO` | the last frame of a dump range |
+| `PG_SGB`, `PG_SGB_GBC` | make the machine an SGB; draw it with the GBC palette instead. `sameboy_tester --sgb` is the other side, and `verify/sgb.sh` drives the pair |
+| `SB_CDUMP` / `PG_CDUMP` | the frame as a PPM, in the colours the panel would show. **Mind the channel order**: the tester packs `r<<24\|g<<16\|b<<8` and rs-pokegb packs `0xFF<<24\|r<<16\|g<<8\|b`, so a hash that shifts the same way on both sides compares the two packings and agrees only on greys |
+| `SB_VDUMP` / `PG_VDUMP` | the whole of VRAM at one frame |
+| `SB_VLOG` / `PG_VLOG` | every VRAM byte that changed since the last frame, with the frame it changed on — how the mode-3 bus lock was found |
+| `SB_VBLOG` / `PG_VBLOG` | one line per v-blank: SameBoy's type (normal, LCD-off, artificial) against rs-pokegb's `present()`. The instrument for `plan.md` §8.5's open frame 271 |
 | `SB_PXLOG` / `PG_PXLOG` | `frame:line:path` — one line per **dot** of one scanline: fetcher state, FIFO depth, `position_in_line`, `lcd_x`, window registers |
 
 The block record carries LY and the STAT mode, so a PPU register that is right
