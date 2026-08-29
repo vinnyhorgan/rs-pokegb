@@ -4,3 +4,5 @@ rom.sav
 verify/tas/gbdrv
 verify/tas/run/
 verify/tas/run-*/
+verify/work/
+verify/work-sgb/
