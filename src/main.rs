@@ -1024,6 +1024,14 @@ impl Gb {
                         self.lcd_line = 0;
                     } else if self.line <= 144 {
                         self.lcd_line = self.lcd_line.wrapping_add(1);
+                        // And this is where the SGB's picture is taken: when the
+                        // LCD's own counter reaches 144, not when LY does.  In the
+                        // frame that wraps the counter round it is never reached,
+                        // and that frame is never sent -- the SGB goes on showing
+                        // the one before it.
+                        if self.sgb.on && self.lcd_line == 144 {
+                            self.present(false);
+                        }
                     }
                     self.lcd_first = false;
                     self.mode3_end = 0;
@@ -1044,7 +1052,9 @@ impl Gb {
                 }
                 if self.ppu_dot == VBLANK_DOT && ly == 144 {
                     self.io[IF] |= 1;
-                    self.present(false);
+                    if !self.sgb.on {
+                        self.present(false);
+                    }
                     self.blank_frame = false;
                     self.window_line = 255;
                     self.wy_trig = false;
