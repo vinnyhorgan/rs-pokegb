@@ -504,10 +504,18 @@ impl Gb {
                         self.lcd_first = true;
                     }
                     if (0xFF47..=0xFF49).contains(&addr) && !self.agb {
-                        // On a DMG a palette write reaches the LCD a dot before it
-                        // reaches the register, so one pixel is drawn with the two
-                        // values OR'd.  A CGB writes it once, and a dot earlier.
-                        self.io[a & 511] |= val;
+                        // A DMG performs a palette write twice: once with the old
+                        // and new values OR'd together, and a dot later with the
+                        // new value alone.  One pixel is therefore drawn through a
+                        // palette that was never written, and in Blue's fades that
+                        // pixel is visible: 0x90 then 0x40 puts a 0xd0 pixel on the
+                        // screen.  An SGB does not do it -- its three palette
+                        // registers are plain late writes -- and a CGB writes once,
+                        // a dot earlier.  (`dmg_conflict_map` against
+                        // `sgb_conflict_map`, Core/sm83_cpu.c.)
+                        if !self.sgb.on {
+                            self.io[a & 511] |= val;
+                        }
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
                     if addr == 0xFF00 {
