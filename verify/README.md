@@ -188,8 +188,13 @@ format:
 | `recv` | the packet receiver: three ready flags, bit index, partial command, mask mode, transfer countdown and destination, player count |
 | `rgb` | the finished 160×144 colour frame |
 
-Two frames of 2170 differ and both are the LCD re-enable transient; `plan.md`
-§8.5 has them. The `rgb` column is compared from frame 48, where SameBoy stops
+Every column is identical over all 2170 frames. Getting the last two of them
+took the LCD's own line counter, the frame it decides is never sent, a WY
+comparison that a register write makes, and a one-pixel palette blend that a DMG
+has and an SGB does not; `plan.md` §8.5 has all four, and the last of them is
+worth reading before touching any write timing, because the DMG tape and the SGB
+tape wanted opposite answers and either alone would have argued for the wrong
+one. The `rgb` column is compared from frame 48, where SameBoy stops
 painting its own SGB intro over the game — that animation is SNES boot-program
 output, and rs-pokegb has no boot ROM, which is the premise of the `$100`
 handoff every tape here uses. The gate is read out of SameBoy's own

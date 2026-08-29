@@ -8,13 +8,13 @@ frames of MrWint's world-record TAS. `plan.md` §0 has the numbers.
 That property is the entire value of this repository. It took weeks to reach and
 one careless commit to lose. Everything below exists to protect it.
 
-There is a third tape, and it is the one that does not pass yet: `verify/sgb.sh`
-runs the game as a Super Game Boy, and it is the only thing here that can see a
-**colour**. It is 2170/2170 on the palettes, the attribute map and the packet
-receiver, and 2121/2123 on the colour frame. `plan.md` §8.5 names the two frames
-and everything known about them. It is also worth reading for what it found: for
-months every pixel that was not black or white was the wrong colour, and no
-other tape could have noticed, because they all reduce the panel to four shades.
+There is a third tape: `verify/sgb.sh` runs the game as a Super Game Boy, and it
+is the only thing here that can see a **colour**. Every column of it is now
+identical too — 2170/2170 on the palettes, the attribute map, the packet receiver
+and the rendered shades, and 2123/2123 on the colour frame. `plan.md` §8.5 is
+worth reading for what it found: for months every pixel that was not black or
+white was the wrong colour, and no other tape could have noticed, because they
+all reduce the panel to four shades.
 
 ## The invariant
 
@@ -126,7 +126,9 @@ from `src/main.rs`; the pairs write the same format so their outputs diff.
 | `SB_CDUMP` / `PG_CDUMP` | the frame as a PPM, in the colours the panel would show. **Mind the channel order**: the tester packs `r<<24\|g<<16\|b<<8` and rs-pokegb packs `0xFF<<24\|r<<16\|g<<8\|b`, so a hash that shifts the same way on both sides compares the two packings and agrees only on greys |
 | `SB_VDUMP` / `PG_VDUMP` | the whole of VRAM at one frame |
 | `SB_VLOG` / `PG_VLOG` | every VRAM byte that changed since the last frame, with the frame it changed on — how the mode-3 bus lock was found |
-| `SB_VBLOG` / `PG_VBLOG` | one line per v-blank: SameBoy's type (normal, LCD-off, artificial) against rs-pokegb's `present()`. The instrument for `plan.md` §8.5's open frame 271 |
+| `SB_VBLOG` / `PG_VBLOG` | one line per v-blank: SameBoy's type (normal, LCD-off, artificial) against rs-pokegb's `present()` |
+| `SB_LLOG` / `PG_LLOG` | one line per scanline: LY, the LCD's own line counter, LCDC, WY and whether the window is armed. The instrument that found `current_lcd_line` |
+| `SB_PXW=lo:hi` / `PG_PXW` | every pixel the panel is offered — where the line counter put it and what landed there. The tester's side also prints BGP and both object palettes, which is how the one-pixel palette blend was pinned down. rs-pokegb's side only fires while its two line counters disagree, which is the window that matters |
 | `SB_PXLOG` / `PG_PXLOG` | `frame:line:path` — one line per **dot** of one scanline: fetcher state, FIFO depth, `position_in_line`, `lcd_x`, window registers |
 
 The block record carries LY and the STAT mode, so a PPU register that is right

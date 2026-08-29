@@ -36,9 +36,10 @@ that can see a colour** — every other tape here reduces the panel to four
 shades, so a palette could be wrong in all of them and nothing would fail. One
 was: for months every pixel that was not black or white came out slightly off,
 because the 15-bit channels were scaled by bit replication where an SGB uses a
-correction curve. `verify/sgb.sh` is the tape and it now agrees with SameBoy on
-the palettes, the attribute map, the packet receiver and 2121 of 2123 colour
-frames; the two that differ are named in `plan.md` §8.5.
+correction curve. `verify/sgb.sh` is the tape, and every column of it is
+identical — the palettes, the attribute map, the packet receiver, the rendered
+shades and all 2123 colour frames. `plan.md` §8.5 lists the seven faults it
+found, every one of them invisible to the other two tapes.
 
 ## Accuracy
 

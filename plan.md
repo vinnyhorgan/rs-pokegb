@@ -76,23 +76,26 @@ generalises past the one movie it was tuned on.
 
 **SGB — `verify/walk.txt` again, 2170 frames, from a `$100` handoff.**
 `verify/sgb.sh` is one command. It is the only comparison here that can see a
-colour, and it is the only one that does not pass yet. §8.5 has all of it.
+**colour**, and every column of it is now identical. §8.5 has all of it.
 
 | stream | result |
 |---|---|
 | instruction lockstep | 6,619,136 instructions identical |
 | palettes, attribute map, transferred palettes, packet receiver | 2170/2170 each |
 | the twelve machine-state columns other than the screen | 2170/2170 each |
-| rendered shades | 2168/2170 |
-| colour frame, 160×144 of RGB | 2121/2123 |
+| rendered shades | 2170/2170 |
+| colour frame, 160×144 of RGB | 2123/2123 |
+
+The 47 frames the colour column does not cover are SameBoy's own SGB intro
+animation, which is SNES boot-program output and has no counterpart in an
+emulator that starts at `$100`. They are counted and named rather than skipped;
+§8.5 says how the gate is derived from SameBoy's own `intro_animation`.
 
 **Open items:**
 
 | # | item | count | cause |
 |---|---|---|---|
 | G | run starts at frame 198 | 12 | no boot ROM; the CGB LCD-enable transient of frames 186–197 is not reproduced, and heals by 198 |
-| H | SGB frame 271 | 1 | the frame after an LCD-off period: SameBoy has lines 112–143 of the previous picture where rs-pokegb has drawn the new one. §8.5 |
-| I | SGB frame 1155 | 1 | one pixel, x=121 y=8. The fetcher trace for the line is identical; the PPU read a different byte mid-frame and VRAM had healed by the sample. §8.5 |
 
 **Closed:**
 
@@ -599,8 +602,8 @@ capture from a real AGB.
 | ~~§3.1 complete handoff~~ | **done** — closed E and F |
 | ~~§4 pixel FIFO~~ | **done** — the long pole, and it was the right call. Penalties bolted onto a per-pixel loop reached 314 frames and stopped; the fetcher reached 29 and WX closed the rest |
 | ~~§6 lock it in~~ | **done** — `run.sh` diffs its own summary against `expected.txt`; `replay.sh` and `deep.sh` exit non-zero |
-| ~~§8.5 the SGB tape~~ | **done** — and it was not a formality. Four real faults, one of which had every non-grey pixel in the game wrong; see §8.5 |
-| §8.5 items H and I | two frames of 2170, both the LCD re-enable transient. The instruments for them exist (`SB_VBLOG`, `SB_VLOG`); neither is closed |
+| ~~§8.5 the SGB tape~~ | **done** — and it was not a formality. Seven real faults, one of which had every non-grey pixel in the game wrong; see §8.5 |
+| ~~§8.5 items H and I~~ | **done** — the LCD's own line counter, the frame it decides is never sent, the WY comparison a register write makes, and a palette blend an SGB does not have |
 | §3.2 boot from `$100` | worth 12 frames (item G) and nothing else. Re-evaluate whether it is worth doing at all |
 
 **The lesson §8.5 repeated.** The SGB colour path had been checked against the
@@ -619,7 +622,7 @@ frame hash and unmistakable in a dot trace.
 
 ---
 
-## 8.5 Super Game Boy colour — verified, two frames short
+## 8.5 Super Game Boy colour — verified
 
 Blue is a DMG game (`$0143` = `$00`) with SGB enhancement (`$0146` = `$03` and
 the old licensee byte `$33`, which is what arms it). On an SGB it colours itself:
@@ -640,15 +643,15 @@ on `sameboy_tester --sgb` against `GB_MODEL_SGB2` and `sgb2_boot.bin`, from a
 | palettes in play, attribute map, transferred palettes | 2170/2170 each |
 | packet receiver — ready flags, bit index, partial command, mask, transfer | 2170/2170 |
 | the twelve machine-state columns other than the screen | 2170/2170 each |
-| rendered shades | 2168/2170 |
-| **colour frame, 160×144 of RGB** | **2121/2123** |
+| rendered shades | 2170/2170 |
+| **colour frame, 160×144 of RGB** | **2123/2123** |
 
 `rgb` is the only column in this repository that can see a colour at all.
 Every other column of every other tape reduces the panel to four shades, so a
 palette could have been wrong in all of them and nothing would have failed —
 and one was, for as long as this section said "shipped, not verified".
 
-**What the tape found.** Four real faults, none of which any other tape can
+**What the tape found.** Seven real faults, none of which any other tape can
 reach:
 
 * **Every non-grey pixel was the wrong colour.** `sgb_rgb` scaled 15-bit
@@ -673,17 +676,49 @@ reach:
   `screen_buffer` outside rendering; the `!GB_is_sgb` guard in
   `GB_display_vblank` is about `gb->screen`, the RGB panel, not about it.
 
-**Open, and both the same shape — the LCD re-enable transient:**
+* **The LCD has a line counter of its own, and it is not LY.** SameBoy's
+  `current_lcd_line` (`Core/display.c`) is a `uint8_t` that counts only drawn
+  lines, holds at 144 through the whole of v-blank, and is zeroed at the end of
+  line 153 — but *not* by `GB_lcd_off`, which zeroes `current_line`. So an
+  LCD-off period leaves the two apart, and the frame that follows draws into
+  rows the counter names rather than the ones LY does. On frame 270 of the tape
+  it starts at 144, counts up to 255, wraps, and puts lines 112–143 into rows
+  0–31 while everything before them is dropped. Its own comment says so: "the
+  LCD can go out of sync since the vsync signal is skipped in some cases."
+  rs-pokegb now carries `lcd_line` beside `line` and indexes `sgb.shade` by it.
+* **And it is what takes the picture.** On an SGB the frame is emitted when
+  `current_lcd_line` reaches 144, not when LY does — so the frame that wraps the
+  counter round is never sent at all, and the SGB goes on showing the one before
+  it. That is the difference between the live buffer and the frozen one: after
+  the counter was right, `F screen` matched at frame 271 and `eff` and `rgb`
+  still did not, because those three columns read `effective_screen_buffer`,
+  which `GB_sgb_render` only refreshes on a `GB_VBLANK_TYPE_NORMAL_FRAME`.
+* **A write to LCDC or WY compares WY against the line.** Not just the OAM scan:
+  `wy_check_scheduled` is set by both registers' write handlers
+  (`Core/memory.c`) and the comparison runs a few dots later. Blue switches the
+  LCD back on with LCDC = `$e3`, window enabled, on the line WY names, and then
+  clears the window bit — and the armed flag survives, because SameBoy disarms
+  it at the end of line 153 and nowhere else. rs-pokegb was disarming at LY 144
+  and only ever comparing at the scan, so a frame that draws no window at all
+  came out one pixel different. Both halves had to move together: adding the
+  write-triggered comparison alone broke 175 frames.
+* **The one-pixel palette blend is a DMG behaviour and an SGB does not have it.**
+  `GB_CONFLICT_PALETTE_DMG` (`Core/sm83_cpu.c`) performs a BGP/OBP write twice —
+  once with the old and new values OR'd, one T-cycle before the real one — so a
+  pixel is drawn through a palette that was never written. `sgb_conflict_map`
+  makes the same three registers plain `GB_CONFLICT_READ_NEW` writes. rs-pokegb
+  did it unconditionally. In Blue's fade, `$90` then `$40` puts a `$d0` pixel on
+  a DMG's screen and nothing on an SGB's, and that single pixel is the whole of
+  frame 1155. It is worth knowing how nearly this hid: the blend is *needed* on
+  the DMG tape (dropping it costs frames 1113 and 3978) and *wrong* on the SGB
+  tape, so either tape alone would have argued for the wrong answer.
 
-| frame | what |
-|---|---|
-| 271 | the frame after an LCD-off period. SameBoy's `screen_buffer` holds lines 0–111 of the new picture and lines 112–143 of the old; rs-pokegb has drawn all 144. SameBoy also takes a different view of these frames: it emits `GB_VBLANK_TYPE_LCD_OFF` and `_ARTIFICIAL` v-blanks — 717 callbacks to rs-pokegb's 354 presents — and on an SGB sets `FRAMESKIP_FIRST_FRAME_RENDERED` where a DMG sets `FRAMESKIP_LCD_TURNED_ON`. `SB_VBLOG`/`PG_VBLOG` is the instrument |
-| 1155 | one pixel, at x=121 y=8, shade 2 against 3, on a frame nowhere near an LCD event. The fetcher trace for that line is identical once the two dot origins are aligned, so the PPU fetched a different byte mid-frame and VRAM had healed by the sample. Not the VRAM lock edge and not the palette-write dot: both were swept and neither moves it |
-
-The blanking fix above made 271 worse in the `eff` column before it made
-anything better — the blanking had been masking it. That is the trade this
-repository always takes: a correct mechanism with a named open fault beats two
-bugs that cancel.
+Both of the frames this section used to list as open are closed. The two that
+were hardest to see were hidden behind each other: the blanking fix made 271
+worse in the `eff` column before it made anything better, and the line counter
+fixed the live buffer while leaving the frozen one wrong. That is the trade this
+repository always takes — a correct mechanism with a named open fault beats two
+bugs that cancel — and it paid twice here.
 
 **Three things to know before touching it.**
 
@@ -771,6 +806,20 @@ lockstep all agree regardless. They are settled, not open.
   frame reads as ~9000 pixels wrong — which looks like a catastrophic
   rendering bug and is an unset environment variable.
 - **`sameboy_tester --length` is in seconds**, not frames.
+- **SameBoy renders a scanline two different ways, and they do not agree.** The
+  batched renderer writes the SGB's `screen_buffer` indexed by `current_line`;
+  the per-pixel path indexes it by `current_lcd_line` and drops writes past 144.
+  Which one runs depends on whether anything forced the display out of batching
+  that line — a mid-line register write does. So a hook on the pixel path sees
+  nothing at all on most frames, and the one frame it does see is the
+  interesting one. `SB_PXW` fires only there; if it prints nothing, the line was
+  batched, and that is information rather than a broken instrument.
+- **A conflict map per model.** `Core/sm83_cpu.c` has four of them —
+  `dmg_conflict_map`, `sgb_conflict_map`, `cgb_conflict_map`,
+  `cgb_double_conflict_map` — and they disagree about registers Blue writes
+  every frame. The palette registers are the one that bit: an OR'd double write
+  on a DMG, a plain late write on an SGB. Before deciding a register's write
+  timing from `dmg_conflict_map`, check whether the SGB map overrides it.
 - **`SB_PXLOG`'s frame number is one behind the hash stream's.** The tester
   increments `vblcount` in the v-blank callback, so the frame hashed as N is
   drawn while `vblcount == N - 1`. Gate on `vblcount + 1 == pxlog_frame`.
@@ -787,6 +836,19 @@ lockstep all agree regardless. They are settled, not open.
   (`(dot + VBLANK_DOT - 1) % 456 + 1`); loading it raw leaves the PPU a few dots
   out of phase for the whole run, and the movie then desyncs at frame 3714 —
   the same frame, and the same look, as a missing `PG_AGB=1`.
+- **`LY` is not the LCD's line.** SameBoy keeps `current_lcd_line` beside
+  `current_line`: it counts only drawn lines, holds at 144 through v-blank, is
+  zeroed at the end of line 153, and — the point — is *not* zeroed by
+  `GB_lcd_off`, which does zero `current_line`. It is a `uint8_t` and it is meant
+  to wrap. Anything that places a row or decides a frame is over on an SGB reads
+  that one, not LY. A model that uses LY agrees with SameBoy on every frame
+  except the one after an LCD-off, which is exactly the frame nobody looks at.
+- **A comparison can be right about the live buffer and wrong about the
+  snapshot.** `F screen` reads `screen_buffer`; `eff` and `rgb` read
+  `effective_screen_buffer`, which `GB_sgb_render` only refreshes on a
+  `GB_VBLANK_TYPE_NORMAL_FRAME`. Frame 271 matched on the first and not the other
+  two for one round of this, which reads like an instrument bug and is a real
+  difference about *when* the picture is taken.
 - **A colour hash that shifts the same way on both sides compares the packings,
   not the colours.** `sameboy_tester`'s `rgb_encode` packs `r<<24|g<<16|b<<8`;
   rs-pokegb packs `0xFF<<24|r<<16|g<<8|b` — red in the *low* byte. Reading BGR
