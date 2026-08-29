@@ -327,7 +327,7 @@ index 7aa4678..95a7fd6 100644
          GB_SLEEP(gb, div, 2, 4);
          if (unlikely(gb->apu.pending_envelope_tick)) {
 diff --git a/Tester/main.c b/Tester/main.c
-index 3519687..47b4f24 100755
+index 3519687..89f93a7 100755
 --- a/Tester/main.c
 +++ b/Tester/main.c
 @@ -7,6 +7,7 @@
@@ -338,7 +338,7 @@ index 3519687..47b4f24 100755
  #ifdef _WIN32
  #include <direct.h>
  #include <windows.h>
-@@ -123,8 +124,712 @@ static void handle_buttons(GB_gameboy_t *gb)
+@@ -123,8 +124,844 @@ static void handle_buttons(GB_gameboy_t *gb)
  
  }
  
@@ -382,6 +382,11 @@ index 3519687..47b4f24 100755
 +    return h;
 +}
 +#define FNV0 1469598103934665603ull
++
++static uint64_t fnv1a8(uint64_t h, unsigned v)
++{
++    return (h ^ (uint8_t)v) * 1099511628211ull;
++}
 +
 +/* rs-pokegb has no boot ROM, so its APU is fresh at $100.  Zero SameBoy's the
 +   same way, otherwise the boot ding is still playing when the game starts. */
@@ -457,6 +462,69 @@ index 3519687..47b4f24 100755
 +    if (r > 200 && g > 200 && b > 200) return 0;
 +    if (r < 60 && g < 60 && b < 60) return 3;
 +    return (r + g + b) > 330 ? 1 : 2;
++}
++
++/* Everything the SGB colours Blue with, once a frame, as one hash per region so
++   a failure names the region rather than just saying "the screen is wrong".
++   The scalars go in their own column because a wrong mask mode or a transfer
++   counted down on the wrong frame is a different fault from a wrong palette,
++   and reads identically in a screen hash.
++
++   `rgb` is the only column that sees a colour at all: every other column here,
++   and every column of every other tape, reduces the panel to four shades. */
++static void sb_sgb_state(GB_gameboy_t *gb, long frame)
++{
++    if (!gb->sgb) return;
++    uint64_t ph = FNV0, nh = FNV0, mh = FNV0, ch = FNV0, eh = FNV0;
++    /* Emit the 15-bit words a byte at a time, low then high, so the hash does
++       not depend on the host's endianness on either side of the comparison. */
++    for (unsigned i = 0; i < 4 * 4; i++) {
++        uint16_t v = LE16(gb->sgb->effective_palettes[i]);
++        ph = fnv1a8(ph, v & 0xFF); ph = fnv1a8(ph, v >> 8);
++    }
++    for (unsigned i = 0; i < 4 * 512; i++) {
++        uint16_t v = LE16(gb->sgb->ram_palettes[i]);
++        nh = fnv1a8(nh, v & 0xFF); nh = fnv1a8(nh, v >> 8);
++    }
++    uint64_t ah = fnv(FNV0, gb->sgb->attribute_map, 20 * 18);
++    /* rgb_encode packs r<<24|g<<16|b<<8 here and rs-pokegb packs 0xFF<<24|
++       r<<16|g<<8|b, so hash the three channels rather than the word: comparing
++       the packing instead of the colour makes every frame differ and says
++       nothing about either emulator. */
++    for (unsigned i = 0; i < 160 * 144; i++) {
++        uint32_t v = bitmap[i];
++        ch = fnv1a8(ch, v >> 24); ch = fnv1a8(ch, v >> 16); ch = fnv1a8(ch, v >> 8);
++        eh = fnv1a8(eh, gb->sgb->effective_screen_buffer[i] & 3);
++    }
++    /* The receiver's own state.  ready_for_pulse in particular is the field
++       rs-pokegb has to guess at, having no boot ROM to leave it set. */
++    mh = fnv1a8(mh, gb->sgb->mask_mode);
++    mh = fnv1a8(mh, gb->sgb->vram_transfer_countdown);
++    mh = fnv1a8(mh, gb->sgb->transfer_dest);
++    mh = fnv1a8(mh, gb->sgb->player_count);
++    mh = fnv1a8(mh, gb->sgb->current_player);
++    mh = fnv1a8(mh, gb->sgb->ready_for_pulse);
++    mh = fnv1a8(mh, gb->sgb->ready_for_write);
++    mh = fnv1a8(mh, gb->sgb->ready_for_stop);
++    mh = fnv1a8(mh, gb->sgb->disable_commands);
++    mh = fnv1a8(mh, gb->sgb->command_write_index);
++    mh = fnv1a8(mh, gb->sgb->command_write_index >> 8);
++    for (unsigned i = 0; i < 16 * 7; i++) mh = fnv1a8(mh, gb->sgb->command[i]);
++    printf("G %ld pal %016llx attr %016llx ram %016llx rgb %016llx eff %016llx recv %016llx intro %d\n",
++           frame, (unsigned long long)ph, (unsigned long long)ah,
++           (unsigned long long)nh, (unsigned long long)ch,
++           (unsigned long long)eh, (unsigned long long)mh,
++           (int)gb->sgb->intro_animation);
++}
++
++/* On an SGB the panel is not four shades of grey but whatever the game's own
++   palettes say, so classifying bitmap[] by brightness is meaningless -- the
++   same trap the AGB tape hit, one model further on.  The SGB keeps the shade
++   the PPU actually produced, and that is what rs-pokegb's sgb.shade holds. */
++static int sb_shade_i(GB_gameboy_t *gb, unsigned i)
++{
++    if (gb->sgb) return gb->sgb->screen_buffer[i] & 3;
++    return sb_shade(gb, bitmap[i]);
 +}
 +
 +/* The IO registers rs-pokegb actually models, in a fixed order.  LY and STAT
@@ -626,12 +694,28 @@ index 3519687..47b4f24 100755
 +      if (w && vblcount >= lo && vblcount <= hi) {
 +          char nm[64]; snprintf(nm, sizeof nm, "sdump_%ld.bin", vblcount);
 +          FILE *d = fopen(nm, "wb");
-+          for (int i = 0; i < 160 * 144; i++) fputc(sb_shade(gb, bitmap[i]), d);
++          for (int i = 0; i < 160 * 144; i++) fputc(sb_shade_i(gb, i), d);
++          fclose(d); } }
++    /* The colour twin of SB_SDUMP: the frame as a PPM, in the colours the panel
++       would actually show.  PG_CDUMP writes the same file on the other side, so
++       the two can be diffed pixel for pixel.  Every other dump here reduces the
++       frame to four shades and is blind to a palette. */
++    { const char *w = getenv("SB_CDUMP");
++      long lo = w ? atol(w) : -1;
++      const char *w2 = getenv("SB_CDUMP_TO"); long hi = w2 ? atol(w2) : lo;
++      if (w && vblcount >= lo && vblcount <= hi) {
++          char nm[64]; snprintf(nm, sizeof nm, "cdump_%ld.ppm", vblcount);
++          FILE *d = fopen(nm, "wb");
++          fprintf(d, "P6\n160 144\n255\n");
++          for (int i = 0; i < 160 * 144; i++) {
++              uint32_t v = bitmap[i];
++              fputc((v >> 24) & 255, d); fputc((v >> 16) & 255, d); fputc((v >> 8) & 255, d);
++          }
 +          fclose(d); } }
 +    if (getenv("SB_HASH")) {
 +        uint64_t h = FNV0;
 +        for (int i = 0; i < 160 * 144; i++) {
-+            int sh = sb_shade(gb, bitmap[i]);
++            int sh = sb_shade_i(gb, i);
 +            h = (h ^ (uint8_t)sh) * 1099511628211ull;
 +        }
 +        uint64_t th = fnv(FNV0, gb->vram, 0x2000);
@@ -639,6 +723,18 @@ index 3519687..47b4f24 100755
 +        { const char *w = getenv("SB_WDUMP");
 +          if (w && vblcount == atol(w)) {
 +              FILE *d = fopen("wdump.bin", "wb"); fwrite(gb->ram, 1, 0x2000, d); fclose(d); } }
++        { const char *w = getenv("SB_VLOG");
++          if (w) {
++              static uint8_t prev[0x2000]; static int armed = 0;
++              if (!armed) { memcpy(prev, gb->vram, 0x2000); armed = 1; }
++              for (unsigned i = 0; i < 0x2000; i++) {
++                  if (prev[i] != gb->vram[i]) {
++                      fprintf(stderr, "V %ld %04x %02x->%02x\n", vblcount, 0x8000 + i, prev[i], gb->vram[i]);
++                      prev[i] = gb->vram[i];
++                  } } } }
++        { const char *w = getenv("SB_VDUMP");
++          if (w && vblcount == atol(w)) {
++              FILE *d = fopen("vdump.bin", "wb"); fwrite(gb->vram, 1, 0x2000, d); fclose(d); } }
 +        uint64_t oh = fnv(FNV0, gb->oam, 160);
 +        oh = fnv(oh, &gb->io_registers[GB_IO_SCY], 1);
 +        oh = fnv(oh, &gb->io_registers[GB_IO_SCX], 1);
@@ -656,6 +752,7 @@ index 3519687..47b4f24 100755
 +               (unsigned long long)h, GB_read_memory(gb, 0xFF04), gb->div_counter,
 +               gb->hram[0xffd3 - 0xff80], gb->hram[0xffd4 - 0xff80]);
 +        sb_wide(gb, "X", vblcount, a, 1);
++        sb_sgb_state(gb, vblcount);
 +        if (sample_every && sample_count < 0) { sample_count = 0; sample_index = 0; }
 +    }
 +
@@ -905,13 +1002,43 @@ index 3519687..47b4f24 100755
 +            (int)gb->apu.noise_counter_active,
 +            (int)gb->apu.noise_background_counter_active,
 +            (int)gb->apu.noise_started_with_dac_disabled);
++    /* The SGB half of the machine.  rs-pokegb has no boot ROM, so without this
++       it has to guess at the receiver's state -- and it does: sgb.ready_pulse
++       starts true precisely because a real SGB's boot program leaves the two
++       select lines idle high.  Handing over the measured value replaces that
++       assumption with SameBoy's own, which is the whole point of a handoff. */
++    if (gb->sgb) {
++        fprintf(f, "\nsgb %d %d %d %d %u %u %u %u %u %u %d",
++                (int)gb->sgb->ready_for_pulse, (int)gb->sgb->ready_for_write,
++                (int)gb->sgb->ready_for_stop, (int)gb->sgb->disable_commands,
++                (unsigned)gb->sgb->command_write_index,
++                (unsigned)gb->sgb->player_count, (unsigned)gb->sgb->current_player,
++                (unsigned)gb->sgb->mask_mode,
++                (unsigned)gb->sgb->vram_transfer_countdown,
++                (unsigned)gb->sgb->transfer_dest,
++                (int)gb->sgb->intro_animation);
++        fprintf(f, "\nsgbcmd ");
++        for (unsigned i = 0; i < 16 * 7; i++) fprintf(f, "%02x", gb->sgb->command[i]);
++        fprintf(f, "\nsgbattr ");
++        for (unsigned i = 0; i < 20 * 18; i++) fprintf(f, "%02x", gb->sgb->attribute_map[i]);
++        fprintf(f, "\nsgbpal ");
++        for (unsigned i = 0; i < 4 * 4; i++) fprintf(f, "%04x", LE16(gb->sgb->effective_palettes[i]));
++        fprintf(f, "\nsgbram ");
++        for (unsigned i = 0; i < 4 * 512; i++) fprintf(f, "%04x", LE16(gb->sgb->ram_palettes[i]));
++        /* Two screens, not one: the live one the PPU is filling and the frozen
++           one MASK_FREEZE holds up.  A transfer reads the live one. */
++        fprintf(f, "\nsgbscreen ");
++        for (unsigned i = 0; i < 160 * 144; i++) fprintf(f, "%d", gb->sgb->screen_buffer[i] & 3);
++        fprintf(f, "\nsgbeff ");
++        for (unsigned i = 0; i < 160 * 144; i++) fprintf(f, "%d", gb->sgb->effective_screen_buffer[i] & 3);
++    }
 +    /* The panel, as the four DMG shades: the frame on it was drawn before the
 +       snapshot and rs-pokegb has no way to redraw it. */
 +    fprintf(f, "\nscreen ");
 +    /* The frame the tester hashes is the blitted one, not gb->screen: with
 +       the LCD off SameBoy blits white and leaves gb->screen alone.  Hand
 +       rs-pokegb the one it will be compared against. */
-+    for (unsigned i = 0; i < 160 * 144; i++) fprintf(f, "%d", sb_shade(gb, bitmap[i]));
++    for (unsigned i = 0; i < 160 * 144; i++) fprintf(f, "%d", sb_shade_i(gb, i));
 +    fprintf(f, "\n");
 +    fclose(f);
 +}
@@ -1045,13 +1172,18 @@ index 3519687..47b4f24 100755
 +
  static void vblank(GB_gameboy_t *gb, GB_vblank_type_t type)
  {
++    if (getenv("SB_VBLOG")) {
++        fprintf(stderr, "VB frame=%ld type=%d line=%d lcdline=%d lcdc=%02x skip=%d\n",
++                vblcount, (int)type, gb->current_line, gb->current_lcd_line,
++                gb->io_registers[GB_IO_LCDC], (int)gb->frame_skip_state);
++    }
 +    /* A Gambatte video frame is a blit: SameBoy's normal frames and the frames
 +       it emits while the LCD is off.  Its REPEAT/ARTIFICIAL/SKIPPED callbacks
 +       model hardware Gambatte does not, and are not frames to a movie. */
      /* Detect common crashes and stop the test early */
      if (frames < test_length - 1) {
          if (gb->backtrace_size >= 0x200 + (large_stack? 0x80: 0) || (!allow_weird_sp_values && (gb->registers[GB_REGISTER_SP] >= 0xfe00 && gb->registers[GB_REGISTER_SP] < 0xff80))) {
-@@ -291,7 +996,7 @@ int main(int argc, char **argv)
+@@ -291,7 +1128,7 @@ int main(int argc, char **argv)
      fprintf(stderr, "SameBoy Tester v" GB_VERSION "\n");
  
      if (argc == 1) {
@@ -1060,7 +1192,7 @@ index 3519687..47b4f24 100755
  #ifndef _WIN32
                          " [--jobs number of tests to run simultaneously]"
  #endif
-@@ -306,6 +1011,7 @@ int main(int argc, char **argv)
+@@ -306,6 +1143,7 @@ int main(int argc, char **argv)
  
      bool dmg = false;
      bool sgb = false;
@@ -1068,7 +1200,7 @@ index 3519687..47b4f24 100755
      bool sav = false;
      const char *boot_rom_path = NULL;
      
-@@ -326,6 +1032,14 @@ int main(int argc, char **argv)
+@@ -326,6 +1164,14 @@ int main(int argc, char **argv)
              continue;
          }
          
@@ -1083,7 +1215,7 @@ index 3519687..47b4f24 100755
          if (strcmp(argv[i], "--cgb") == 0) {
              fprintf(stderr, "Using CGB mode\n");
              dmg = false;
-@@ -417,6 +1131,13 @@ int main(int argc, char **argv)
+@@ -417,6 +1263,13 @@ int main(int argc, char **argv)
                  exit(1);
              }
          }
@@ -1097,7 +1229,7 @@ index 3519687..47b4f24 100755
          else {
              GB_init(&gb, GB_MODEL_CGB_E);
              if (GB_load_boot_rom(&gb, boot_rom_path ?: executable_relative_path("cgb_boot.bin"))) {
-@@ -426,8 +1147,41 @@ int main(int argc, char **argv)
+@@ -426,8 +1279,46 @@ int main(int argc, char **argv)
          }
          
          GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
@@ -1112,6 +1244,11 @@ index 3519687..47b4f24 100755
 +                  sb_dotlog = sb_dotlog_cb;
 +              }
 +          } }
++        /* An SGB draws a 256x224 frame with the game inset at (48,40).  Every
++           instrument here indexes bitmap[] as 160x144, and rs-pokegb has no
++           border at all, so ask for the game area alone -- the comparison is
++           about the colours the SGB puts on the 160x144, not about the border. */
++        if (sgb) GB_set_border_mode(&gb, GB_BORDER_NEVER);
          GB_set_pixels_output(&gb, &bitmap[0]);
          GB_set_rgb_encode_callback(&gb, rgb_encode);
 +        { const char *w = getenv("SB_WAV"); if (w) { sb_wav = fopen(w, "wb"); GB_set_sample_rate(&gb, 48000); GB_apu_set_sample_callback(&gb, sb_sample_cb); } }
@@ -1139,7 +1276,7 @@ index 3519687..47b4f24 100755
          GB_set_log_callback(&gb, log_callback);
          GB_set_async_input_callback(&gb, async_input_callback);
          GB_set_color_correction_mode(&gb, GB_COLOR_CORRECTION_EMULATE_HARDWARE);
-@@ -438,6 +1192,7 @@ int main(int argc, char **argv)
+@@ -438,6 +1329,7 @@ int main(int argc, char **argv)
              perror("Failed to load ROM");
              exit(1);
          }
@@ -1147,7 +1284,7 @@ index 3519687..47b4f24 100755
          
          /* Game specific hacks for start attempt automations */
          /* It's OK. No overflow is possible here. */
-@@ -498,11 +1253,13 @@ int main(int argc, char **argv)
+@@ -498,11 +1390,13 @@ int main(int argc, char **argv)
          
          /* Run emulation */
          running = true;
@@ -1162,7 +1299,7 @@ index 3519687..47b4f24 100755
              if (cycles >= 139810) { /* Approximately 1/60 a second. Intentionally not the actual length of a frame. */
                  handle_buttons(&gb);
                  cycles -= 139810;
-@@ -532,6 +1289,19 @@ int main(int argc, char **argv)
+@@ -532,6 +1426,19 @@ int main(int argc, char **argv)
      int wait_out;
      while (wait(&wait_out) != -1);
  #endif
