@@ -107,6 +107,14 @@ struct Gb {
     // The line the PPU starts on when the LCD is switched back on skips the OAM
     // scan: it reports mode 0 where every other line reports mode 2.
     lcd_first: bool,
+    // The LCD's own line counter, which is not `line`.  `line` is restarted from
+    // 0 every tick the LCD is dark, so on a re-enable it begins a fresh frame;
+    // this one keeps counting and is zeroed only when a frame ends of its own
+    // accord.  After an LCD-off period the two are apart, and SameBoy drives the
+    // SGB off this one -- it indexes screen_buffer by it, drops writes once it
+    // reaches 144, and takes the SGB's picture when it gets there rather than at
+    // LY 144 (`current_lcd_line`, Core/display.c).
+    lcd_line: u8,
     // Mode 3: a tile fetcher feeding an eight-pixel FIFO, and a second FIFO the
     // objects are overlaid into.  `pil` is the fetcher's position along the
     // line and runs from -16; `lcd_x` is the pixel actually being written, and
@@ -190,6 +198,7 @@ impl Gb {
             bus2: [0; 2],
             mode3_end: 0,
             lcd_first: false,
+            lcd_line: 0,
             m3: false,
             pil: 240,
             lcd_x: 0,
@@ -826,9 +835,11 @@ impl Gb {
         let i = self.line as usize * 160 + self.lcd_x as usize;
         self.frame_buffer[i] = PALETTE[shade + if pidx == 0 { 0 } else { 4 }];
         // The SGB colours by the shade the DMG palette resolved to, not by the
-        // raw pixel, and it does not care which of the two ramps drew it.
-        if self.sgb.on {
-            self.sgb.shade[i] = shade as u8;
+        // raw pixel, and it does not care which of the two ramps drew it.  It
+        // is placed by the LCD's line rather than by LY, and a line past the
+        // hundred and forty-fourth is simply not sent.
+        if self.sgb.on && self.lcd_line < 144 {
+            self.sgb.shade[self.lcd_line as usize * 160 + self.lcd_x as usize] = shade as u8;
         }
         self.pil = self.pil.wrapping_add(1);
         self.lcd_x += 1;
@@ -957,8 +968,9 @@ impl Gb {
         while self.lcd_x < 160 {
             let i = self.line as usize * 160 + self.lcd_x as usize;
             self.frame_buffer[i] = if self.lcd_x == 0 { PALETTE[0] } else { self.frame_buffer[i - 1] };
-            if self.sgb.on {
-                self.sgb.shade[i] = if self.lcd_x == 0 { 0 } else { self.sgb.shade[i - 1] };
+            if self.sgb.on && self.lcd_line < 144 {
+                let j = self.lcd_line as usize * 160 + self.lcd_x as usize;
+                self.sgb.shade[j] = if self.lcd_x == 0 { 0 } else { self.sgb.shade[j - 1] };
             }
             self.lcd_x += 1;
         }
@@ -1001,6 +1013,18 @@ impl Gb {
                 }
                 if self.ppu_dot == LY_DOT {
                     self.line = (self.line + 1) % 154;
+                    // Only the drawn lines advance it, so it reaches 144 at the
+                    // end of line 143 and holds there for the whole of v-blank.
+                    // Zeroed at the 153 wrap and nowhere else: the LCD-off branch
+                    // below resets `line` without resetting this, which is the
+                    // whole point of keeping the two apart.  It is a u8 and it is
+                    // meant to wrap -- after an LCD-off it can be anywhere, and
+                    // the lines it lands past 143 are simply not drawn.
+                    if self.line == 0 {
+                        self.lcd_line = 0;
+                    } else if self.line <= 144 {
+                        self.lcd_line = self.lcd_line.wrapping_add(1);
+                    }
                     self.lcd_first = false;
                     self.mode3_end = 0;
                 }
