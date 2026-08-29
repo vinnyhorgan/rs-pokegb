@@ -74,11 +74,25 @@ money because it never plays. It passed on the first run, with no change to the
 emulator at all -- which is the first evidence in this project that the thing
 generalises past the one movie it was tuned on.
 
+**SGB — `verify/walk.txt` again, 2170 frames, from a `$100` handoff.**
+`verify/sgb.sh` is one command. It is the only comparison here that can see a
+colour, and it is the only one that does not pass yet. §8.5 has all of it.
+
+| stream | result |
+|---|---|
+| instruction lockstep | 6,619,136 instructions identical |
+| palettes, attribute map, transferred palettes, packet receiver | 2170/2170 each |
+| the twelve machine-state columns other than the screen | 2170/2170 each |
+| rendered shades | 2168/2170 |
+| colour frame, 160×144 of RGB | 2121/2123 |
+
 **Open items:**
 
 | # | item | count | cause |
 |---|---|---|---|
 | G | run starts at frame 198 | 12 | no boot ROM; the CGB LCD-enable transient of frames 186–197 is not reproduced, and heals by 198 |
+| H | SGB frame 271 | 1 | the frame after an LCD-off period: SameBoy has lines 112–143 of the previous picture where rs-pokegb has drawn the new one. §8.5 |
+| I | SGB frame 1155 | 1 | one pixel, x=121 y=8. The fetcher trace for the line is identical; the PPU read a different byte mid-frame and VRAM had healed by the sample. §8.5 |
 
 **Closed:**
 
@@ -585,7 +599,17 @@ capture from a real AGB.
 | ~~§3.1 complete handoff~~ | **done** — closed E and F |
 | ~~§4 pixel FIFO~~ | **done** — the long pole, and it was the right call. Penalties bolted onto a per-pixel loop reached 314 frames and stopped; the fetcher reached 29 and WX closed the rest |
 | ~~§6 lock it in~~ | **done** — `run.sh` diffs its own summary against `expected.txt`; `replay.sh` and `deep.sh` exit non-zero |
-| §3.2 boot from `$100` | **the only phase left.** Worth 12 frames (item G) and nothing else. Re-evaluate whether it is worth doing at all |
+| ~~§8.5 the SGB tape~~ | **done** — and it was not a formality. Four real faults, one of which had every non-grey pixel in the game wrong; see §8.5 |
+| §8.5 items H and I | two frames of 2170, both the LCD re-enable transient. The instruments for them exist (`SB_VBLOG`, `SB_VLOG`); neither is closed |
+| §3.2 boot from `$100` | worth 12 frames (item G) and nothing else. Re-evaluate whether it is worth doing at all |
+
+**The lesson §8.5 repeated.** The SGB colour path had been checked against the
+disassembly — the transferred bytes really were `PAL_LOGO1` verbatim — and that
+was taken for verification. It proved the chain carried the right *palette
+entries* and said nothing about what those entries became on a panel, which is
+where the fault was. A comparison is worth what its instrument can see, and no
+instrument here could see a colour until one was built for it. That is §2's
+lesson, arrived at a second time from a different direction.
 
 **What it actually cost:** the instrument two days, the handoff one, the fetcher
 about a week, and the last 29 frames an afternoon once `PXLOG` existed. The
@@ -595,7 +619,7 @@ frame hash and unmistakable in a dot trace.
 
 ---
 
-## 8.5 Super Game Boy colour — shipped, **not verified**
+## 8.5 Super Game Boy colour — verified, two frames short
 
 Blue is a DMG game (`$0143` = `$00`) with SGB enhancement (`$0146` = `$03` and
 the old licensee byte `$33`, which is what arms it). On an SGB it colours itself:
@@ -605,7 +629,86 @@ the only colouring Game Freak chose — a GBC or a GBA instead washes the whole
 game in the one palette its boot ROM picks from the title hash, which is what
 `PALETTE` holds.
 
-What is implemented is the palette half and nothing more. `data/sgb/sgb_packets.asm`
+**The tape.** `verify/sgb.sh` is one command, 2170 frames of `walk.txt` replayed
+on `sameboy_tester --sgb` against `GB_MODEL_SGB2` and `sgb2_boot.bin`, from a
+`$100` handoff that now carries the SGB's own state as well as the machine's.
+`verify/expected-sgb.txt` pins the summary. Where it stands:
+
+| stream | result |
+|---|---|
+| instruction lockstep | 6,619,136 instructions identical, all twelve fields |
+| palettes in play, attribute map, transferred palettes | 2170/2170 each |
+| packet receiver — ready flags, bit index, partial command, mask, transfer | 2170/2170 |
+| the twelve machine-state columns other than the screen | 2170/2170 each |
+| rendered shades | 2168/2170 |
+| **colour frame, 160×144 of RGB** | **2121/2123** |
+
+`rgb` is the only column in this repository that can see a colour at all.
+Every other column of every other tape reduces the panel to four shades, so a
+palette could have been wrong in all of them and nothing would have failed —
+and one was, for as long as this section said "shipped, not verified".
+
+**What the tape found.** Four real faults, none of which any other tape can
+reach:
+
+* **Every non-grey pixel was the wrong colour.** `sgb_rgb` scaled 15-bit
+  channels with `(v << 3) | (v >> 2)` — SameBoy's `scale_channel`, and the
+  right function for colour correction *off*. An SGB goes through
+  `scale_channel_with_curve_sgb`, and the tester asks for
+  `GB_COLOR_CORRECTION_EMULATE_HARDWARE`. The two agree at 0 and 31 and nowhere
+  else: 3 is 24 one way and 9 the other. It looked right in every screenshot,
+  which is exactly why measuring against the disassembly was not enough.
+* **The CPU could write VRAM through mode 3.** rs-pokegb had no VRAM lock at
+  all. Blue's DMG path only touches VRAM in v-blank, so 9500 DMG frames and
+  317,695 AGB frames never noticed; the SGB path clears tiles with the LCD
+  still drawing, and 279 bytes went astray on one frame. The lock start is
+  measured (`VRAM_LOCK_DOT`), not derived — see below.
+* **The SGB handoff started four dots out of phase.** `dot` is
+  `cycles_since_vblank_callback % 456`, and on an SGB that callback fires at
+  the line boundary rather than at the v-blank point, so the DMG rotation is
+  wrong by `VBLANK_DOT - 1`. The symptom was a perfect CPU trace with VRAM
+  quietly wrong wherever mode 3 landed on a write — §10's failure mode exactly.
+* **The SGB screen buffer was blanked with the panel.** rs-pokegb zeroed
+  `sgb.shade` whenever the DMG panel went white. SameBoy never touches
+  `screen_buffer` outside rendering; the `!GB_is_sgb` guard in
+  `GB_display_vblank` is about `gb->screen`, the RGB panel, not about it.
+
+**Open, and both the same shape — the LCD re-enable transient:**
+
+| frame | what |
+|---|---|
+| 271 | the frame after an LCD-off period. SameBoy's `screen_buffer` holds lines 0–111 of the new picture and lines 112–143 of the old; rs-pokegb has drawn all 144. SameBoy also takes a different view of these frames: it emits `GB_VBLANK_TYPE_LCD_OFF` and `_ARTIFICIAL` v-blanks — 717 callbacks to rs-pokegb's 354 presents — and on an SGB sets `FRAMESKIP_FIRST_FRAME_RENDERED` where a DMG sets `FRAMESKIP_LCD_TURNED_ON`. `SB_VBLOG`/`PG_VBLOG` is the instrument |
+| 1155 | one pixel, at x=121 y=8, shade 2 against 3, on a frame nowhere near an LCD event. The fetcher trace for that line is identical once the two dot origins are aligned, so the PPU fetched a different byte mid-frame and VRAM had healed by the sample. Not the VRAM lock edge and not the palette-write dot: both were swept and neither moves it |
+
+The blanking fix above made 271 worse in the `eff` column before it made
+anything better — the blanking had been masking it. That is the trade this
+repository always takes: a correct mechanism with a named open fault beats two
+bugs that cancel.
+
+**Three things to know before touching it.**
+
+*`ready_pulse` starting true was a boot-ROM assumption, and it was right.* It is
+no longer an assumption: the handoff carries SameBoy's `ready_for_pulse`, and it
+is 1. With it false the very first packet Blue sends — the `MLT_REQ` inside
+`CheckSGB` — is dropped, the game concludes it is on a plain DMG, and it stays
+grey for the whole run with no error anywhere.
+
+*The first 47 frames of the colour column are not compared.* SameBoy holds the
+CPU halted for the first 106 frames of its SGB intro and then paints the
+animation over the game until `intro_animation` reaches 200, which is frame 48
+by the game's own count. That is SNES boot-program output; rs-pokegb has no boot
+ROM, which is the premise of the `$100` handoff every tape here uses. The gate
+is read out of SameBoy's own `intro` field rather than hard-coded, and the
+skipped frames are counted and named in the summary.
+
+*Turning the SGB on changes what the CPU does.* `wOnSGB` becomes 1 and the game
+takes the border and palette transfer path, so this is a different execution
+from the DMG tape, not the same one in colour. That is why the tape was worth
+building and why it found a VRAM fault two other tapes could not — and why
+`sgb.on` is false in the harness unless `PG_SGB` is set, so every other tape
+still runs exactly the machine it always ran.
+
+**Still not implemented, and still deliberate.** `data/sgb/sgb_packets.asm`
 lists every SGB macro the game has, and it sends exactly eight commands:
 
 | command | here |
@@ -614,37 +717,17 @@ lists every SGB macro the game has, and it sends exactly eight commands:
 | `PAL_TRN` `$0B`, `PAL_SET` `$0A` | 512 palettes transferred through the *screen*, four put in play |
 | `ATTR_BLK` `$04` | rectangles of 8×8 cells, each naming a palette |
 | `MASK_EN` `$17` | freeze / black / colour 0 |
-| `CHR_TRN` `$13`, `PCT_TRN` `$14` | received and dropped: the border needs a 256×224 window |
+| `CHR_TRN` `$13`, `PCT_TRN` `$14` | received, counted down and dropped: the border needs a 256×224 window. The transfer *destination* is now tracked exactly, so the receiver compares field for field |
 | `DATA_SND` `$0F` | ignored; it writes SNES RAM and never reaches the screen |
 
 `ATTR_TRN`, `ATTR_CHR`, `ATTR_LIN`, `ATTR_DIV` and the four `PAL01`-style
-commands are not implemented at all, because Blue has no macro for them.
+commands are not implemented at all, because Blue has no macro for them. The
+border is out of scope by decision, not by oversight: Blue does ship one
+(`data/sgb/sgb_border.asm`), and drawing it needs a 256×224 window.
 
-**Three things to know before touching it.**
-
-*It is measured against the disassembly, not against SameBoy.* The colours were
-checked by dumping a rendered frame and matching it to `sgb_palettes.asm`
-(`#F7F78C`, `#739CEF`, `#9494C6`, `#393984` are `PAL_LOGO1`/`PAL_LOGO2`
-verbatim), which proves the whole chain — pulse decode, VRAM transfer, `PAL_SET`,
-`ATTR_BLK` — carries the right bytes. It does not prove the *timing* is SameBoy's.
-`sameboy_tester --sgb` exists and `sgb2_boot.bin` is SameBoy's own, already
-built, so the tape is buildable whenever it is wanted.
-
-*`ready_pulse` starts true, and that is a boot-ROM assumption, not a port bug.*
-SameBoy starts it false; its SGB boot program has already left the two select
-lines idle high by the time the cartridge runs. There is no boot ROM here, so
-the receiver has to start where one would have left it. With it false the very
-first packet Blue sends — the `MLT_REQ` inside `CheckSGB` — is dropped, the game
-concludes it is on a plain DMG, and it stays grey for the rest of the run with
-no error anywhere. This was found by logging the pulse stream, not by reasoning.
-
-*Turning the SGB on changes what the CPU does.* `wOnSGB` becomes 1, the game
-takes the border and palette transfer path through its own init, and from there
-it is a different execution than every tape here measures. That is why
-`sgb.on` is false in the harness and set only by the window, and why the C key
-is a *display* toggle over an SGB that is always running rather than a switch
-between two machines.
-
+One divergence in the receiver is real and unreachable: SameBoy caps a command
+at one packet when `(command[0] & 0xF1) == 0xF1`, and rs-pokegb does not. That
+is command 30, which Blue never sends.
 ---
 
 ## 9. Non-goals
@@ -704,6 +787,30 @@ lockstep all agree regardless. They are settled, not open.
   (`(dot + VBLANK_DOT - 1) % 456 + 1`); loading it raw leaves the PPU a few dots
   out of phase for the whole run, and the movie then desyncs at frame 3714 —
   the same frame, and the same look, as a missing `PG_AGB=1`.
+- **A colour hash that shifts the same way on both sides compares the packings,
+  not the colours.** `sameboy_tester`'s `rgb_encode` packs `r<<24|g<<16|b<<8`;
+  rs-pokegb packs `0xFF<<24|r<<16|g<<8|b` — red in the *low* byte. Reading BGR
+  against RGB makes every frame differ except the greys, where `r == b`, so the
+  number reads as a catastrophic rendering fault and is a shift.
+- **An SGB panel is not four shades of grey, so `sb_shade` is meaningless on
+  one.** It classifies `bitmap[]` by brightness. Use `sb_shade_i`, which reads
+  the SGB's own `screen_buffer`; the rs side goes through `shade_at` for the
+  same reason. This is the AGB palette trap above, one model further on — and
+  getting it right in the hash and wrong in the dump wastes an afternoon
+  chasing a difference that is not in the emulator.
+- **The SGB handoff rotates its dot differently.** SameBoy's v-blank callback
+  fires at the v-blank point on a DMG and at the line boundary on an SGB, so
+  `dot` needs a rotation of 0 rather than `VBLANK_DOT - 1`. Loading the DMG one
+  leaves the PPU four dots out of phase, and the symptom is a *perfect*
+  instruction trace with VRAM quietly wrong wherever mode 3 lands on a write.
+  The rotation was swept against the block hash and holds at the `$100`
+  snapshot; the loader asserts the PC so it cannot be reused elsewhere by
+  accident.
+- **The block lockstep cannot see mode 3.** The STAT mode is hashed only when
+  it is 1 or 2, so rs-pokegb and SameBoy can disagree about mode 0 against
+  mode 3 for a whole run and the lockstep still reads 100% identical. That is
+  the hole the VRAM bus lock hid in: a billion instructions agreed while a
+  write landed on one side and was dropped on the other.
 - **A build that fails silently reuses the previous binary.** `cargo build |
   grep error || true` returns grep's status, so a bisect over old commits can
   report the same number for every one of them. Check the build's own exit
