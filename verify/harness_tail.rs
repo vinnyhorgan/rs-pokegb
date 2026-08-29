@@ -400,7 +400,11 @@ fn harness_sgb(gb: &Gb) -> String {
     // Three channels, not the packed word: SameBoy's tester packs
     // r<<24|g<<16|b<<8 and this packs 0xFF<<24|r<<16|g<<8|b, so hashing the
     // words compares the two packings and never the colour.
-    let ch = fnv(gb.screen.iter().flat_map(|p| [(*p >> 16) as u8, (*p >> 8) as u8, *p as u8]));
+    // Red first, to match the tester.  gb.screen is 0xAABBGGRR -- red in the
+    // *low* byte -- and SameBoy's bitmap is r<<24|g<<16|b<<8, so the obvious
+    // shift order gets the two ends of the pixel the wrong way round.  Read
+    // BGR against RGB and only the greys, where r == b, ever agree.
+    let ch = fnv(gb.screen.iter().flat_map(|p| [*p as u8, (*p >> 8) as u8, (*p >> 16) as u8]));
     let eh = fnv(gb.sgb.frozen.iter().map(|s| s & 3));
     // The receiver itself.  `disable_commands` is SameBoy's GBS-player flag and
     // is never set for a cartridge, so it goes in as a constant zero to keep
