@@ -396,6 +396,18 @@ impl Gb {
     // GB_VBLANK_TYPE_LCD_OFF and _ARTIFICIAL -- and passes the same distinction
     // into GB_sgb_render, where it decides whether the SGB takes a new picture.
     fn present(&mut self, incomplete: bool) {
+        // PG_VBLOG, the other half of the tester's SB_VBLOG: one line per
+        // refresh, so the two emulators' ideas of what a frame is can be laid
+        // side by side.  They still do not agree one for one -- SameBoy emits a
+        // v-blank callback for periods this does not present in at all -- but
+        // the ones that carry a picture do, which is what plan.md 8.5's frame
+        // 271 turned on.
+        static VBLOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if Self::traced("PG_VBLOG", &VBLOG) {
+            eprintln!("VB line={} dot={} lcdc={:02x} blank={} incomplete={}",
+                self.line, self.ppu_dot, self.io[LCDC], self.blank_frame as u8,
+                incomplete as u8);
+        }
         // A DMG's panel is only driven while the LCD is on, and the PPU throws
         // the first frame away after it is switched back on.  Both show as a
         // blank white screen rather than as whatever was drawn last.
@@ -862,6 +874,11 @@ impl Gb {
         if self.sgb.on && self.lcd_line < 144 {
             self.sgb.shade[self.lcd_line as usize * 160 + self.lcd_x as usize] = shade as u8;
         }
+        static PXW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if self.sgb.on && self.line != self.lcd_line && Self::traced("PG_PXW", &PXW) {
+            eprintln!("X line={} lcdline={} x={} v={}", self.line, self.lcd_line, self.lcd_x,
+                if self.lcd_line < 144 { shade as i32 } else { -1 });
+        }
         self.pil = self.pil.wrapping_add(1);
         self.lcd_x += 1;
     }
@@ -930,6 +947,13 @@ impl Gb {
                 };
             }
         }
+    }
+
+    // The two hottest instruments -- one line and one pixel of output per dot --
+    // are read once and remembered.  A std::env::var per pixel costs more than
+    // the emulator does.
+    fn traced(k: &str, cell: &std::sync::OnceLock<bool>) -> bool {
+        *cell.get_or_init(|| std::env::var(k).is_ok())
     }
 
     fn m3_dot(&mut self) {
@@ -1058,6 +1082,11 @@ impl Gb {
                         if self.sgb.on && self.lcd_line == 144 {
                             self.present(false);
                         }
+                    }
+                    static LLOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    if Self::traced("PG_LLOG", &LLOG) {
+                        eprintln!("L line={} lcdline={} lcdc={:02x} wy={} wyt={}",
+                            self.line, self.lcd_line, self.io[LCDC], self.io[WY], self.wy_trig as u8);
                     }
                     self.lcd_first = false;
                     self.mode3_end = 0;
