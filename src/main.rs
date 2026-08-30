@@ -2558,8 +2558,15 @@ const FONT: [[u8; 9]; 95] = [
 // one blank row between lines.  That is 26 characters across the panel and 14
 // lines down it, which is what the pause screen is laid out for.
 const GLYPH_W: i32 = 5;
+const GLYPH_H: i32 = 9;
 const ADVANCE: i32 = 6;
 const LINE: i32 = 9;
+// Dark around the ink inside a label, and clear of the panel edge outside it.
+const PAD: i32 = 3;
+const MARGIN: i32 = 3;
+const PANEL: [u8; 3] = [16, 16, 16];
+const INK: [u8; 3] = [255, 255, 255];
+const KEYCAP: [u8; 3] = [255, 214, 92];
 
 impl App {
     // --- drawing ----------------------------------------------------------
@@ -2607,6 +2614,44 @@ impl App {
         s.len() as i32 * ADVANCE - 1
     }
 
+    // Which rows of the glyph cell a string actually puts ink on.
+    //
+    // Every glyph reserves nine rows so that descenders have somewhere to go,
+    // but a line of capitals only marks the top seven, and `>` only marks the
+    // middle five.  A box drawn around the reserved cell therefore looks
+    // top-heavy on capitals and badly off-centre on symbols, which is exactly
+    // what the first version of the toast and the speed marker did.  Measure the
+    // ink and put the box round that instead.
+    fn ink_rows(s: &str) -> (i32, i32) {
+        let (mut top, mut bot) = (GLYPH_H, -1);
+        for ch in s.bytes() {
+            for (r, bits) in FONT[(ch.clamp(32, 126) - 32) as usize].iter().enumerate() {
+                if *bits != 0 {
+                    top = top.min(r as i32);
+                    bot = bot.max(r as i32);
+                }
+            }
+        }
+        if bot < 0 { (0, 0) } else { (top, bot) }
+    }
+
+    // How big the box round a label is: the ink, the drop shadow one pixel below
+    // and right of it, and PAD on every side.
+    fn label_size(s: &str) -> (i32, i32) {
+        let (top, bot) = Self::ink_rows(s);
+        (Self::text_w(s) + 1 + 2 * PAD, bot - top + 2 + 2 * PAD)
+    }
+
+    // A label in a box, positioned by the box's top-left corner.  The text is
+    // shifted up by however many rows of the cell it does not use, so that the
+    // padding comes out equal on all four sides whatever the string is.
+    fn label(buf: &mut [u8], x: i32, y: i32, s: &str, c: [u8; 3]) {
+        let (w, h) = Self::label_size(s);
+        let (top, _) = Self::ink_rows(s);
+        Self::box_fill(buf, x, y, w, h, PANEL);
+        Self::text(buf, x + PAD, y + PAD - top, s, c);
+    }
+
     fn say(&mut self, msg: impl Into<String>) {
         self.toast = msg.into();
         self.toast_left = TOAST_FRAMES;
@@ -2639,10 +2684,10 @@ impl App {
             ("CTRL+R", "RESET"),
             ("ESC", "RESUME"),
         ];
-        Self::text(buf, (160 - Self::text_w("PAUSED")) / 2, 1, "PAUSED", [255, 255, 255]);
+        Self::text(buf, (160 - Self::text_w("PAUSED")) / 2, 1, "PAUSED", INK);
         for (i, (key, what)) in KEYS.iter().enumerate() {
             let y = 12 + i as i32 * LINE;
-            Self::text(buf, 5, y, key, [255, 214, 92]);
+            Self::text(buf, 5, y, key, KEYCAP);
             Self::text(buf, 5 + 8 * ADVANCE, y, what, [230, 230, 230]);
         }
     }
@@ -2662,13 +2707,14 @@ impl App {
             None
         };
         if let Some(m) = mark {
-            Self::box_fill(buf, 146, 2, 12, 12, [16, 16, 16]);
-            Self::text(buf, 149, 4, m, [255, 214, 92]);
+            let (w, _) = Self::label_size(m);
+            Self::label(buf, 160 - MARGIN - w, MARGIN, m, KEYCAP);
         }
         if self.toast_left > 0 {
-            let w = Self::text_w(&self.toast);
-            Self::box_fill(buf, 2, 130, w + 6, 12, [16, 16, 16]);
-            Self::text(buf, 5, 131, &self.toast, [255, 255, 255]);
+            let (_, h) = Self::label_size(&self.toast);
+            let toast = std::mem::take(&mut self.toast);
+            Self::label(buf, MARGIN, 144 - MARGIN - h, &toast, INK);
+            self.toast = toast;
         }
     }
 }
