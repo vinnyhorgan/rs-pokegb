@@ -4940,8 +4940,18 @@ fn audio_start(apu: &mut Apu) -> Option<Audio> {
             config.into(),
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 for frame in data.chunks_mut(channels) {
-                    let left = consumer.pop().unwrap_or(0.0);
-                    let right = consumer.pop().unwrap_or(0.0);
+                    // Both halves of a sample or neither.  The producer pushes
+                    // them one after the other and not atomically, so a callback
+                    // that lands between the two pushes would take a left with
+                    // no right, and from then on every sample is paired with its
+                    // neighbour's other half -- the speakers swap, quietly, for
+                    // the rest of the run.  Running dry into silence is the only
+                    // failure worth having here.
+                    let (left, right) = if consumer.slots() >= 2 {
+                        (consumer.pop().unwrap_or(0.0), consumer.pop().unwrap_or(0.0))
+                    } else {
+                        (0.0, 0.0)
+                    };
                     for (i, s) in frame.iter_mut().enumerate() {
                         *s = if i % 2 == 0 { left } else { right };
                     }
