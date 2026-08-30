@@ -60,7 +60,8 @@ if [ $RS_ONLY -eq 0 ]; then
     ( cd "$WORK/sb" && SB_HASH=1 SB_RENDER=1 SB_APURESET=1 SB_ZERO_RAM=1 \
         SB_HANDOFF="$WORK/sb/handoff.txt" SB_BLOCK="$WORK/sb/blocks.txt" \
         SB_SCRIPT2="$HERE/walk.txt" \
-        "$TESTER" --sgb --length "$SECONDS_ARG" rom.gb > state.txt 2>/dev/null )
+        "$TESTER" --sgb --length "$SECONDS_ARG" rom.gb > state.txt 2>/dev/null ) \
+        || { echo "sameboy_tester failed" >&2; exit 1; }
 else
     [ -f "$WORK/sb/state.txt" ] || { echo "run verify/sgb.sh <sameboy tree> once first" >&2; exit 1; }
 fi
@@ -69,7 +70,8 @@ fi
 echo "== rs-pokegb as an SGB, $FRAMES frames"
 ( cd "$WORK/rs" && PG_SGB=1 PG_HANDOFF="$WORK/sb/handoff.txt" \
     PG_BLOCK="$WORK/rs/blocks.txt" PG_SCRIPT="$HERE/walk.txt" PG_FRAMES="$FRAMES" \
-    "$HERE/harness/target/release/harness" > state.txt 2>/dev/null )
+    "$HERE/harness/target/release/harness" > state.txt 2>/dev/null ) \
+    || { echo "the harness failed" >&2; exit 1; }
 
 echo
 echo "== instruction lockstep"
