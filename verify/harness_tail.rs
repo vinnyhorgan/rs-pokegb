@@ -915,6 +915,54 @@ fn main() {
         gb.apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / 48000.0) as f32;
         unsafe { WAV = Some(std::fs::File::create(w).unwrap()); }
     }
+    // PG_STATETEST: is a clone of the machine a complete one?
+    //
+    // Save states and rewind in the emulator proper are `Gb::clone`, and nothing
+    // else checks that -- the window layer this lives beside is cut out of the
+    // harness, and no tape can reach it.  So: run in, clone, run on and record
+    // what happens, put the clone back, and run on again.  A field left out of
+    // the machine would make the second run diverge from the first.
+    if std::env::var("PG_STATETEST").is_ok() {
+        let hash = |g: &Gb| {
+            let mut h: u64 = 0xcbf29ce484222325;
+            let mut f = |b: u8| { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); };
+            for b in g.reg8 { f(b) }
+            for v in [g.pc, g.sp, g.line as u16, g.ppu_dot] { f(v as u8); f((v >> 8) as u8) }
+            for b in &g.io { f(*b) }
+            for b in &g.work_ram { f(*b) }
+            for b in &g.video_ram { f(*b) }
+            for b in &g.extram { f(*b) }
+            for p in &g.screen { for b in p.to_le_bytes() { f(b) } }
+            for b in &g.sgb.shade { f(*b) }
+            for b in &g.sgb.frozen { f(*b) }
+            for b in &g.sgb.attr { f(*b) }
+            for p in &g.sgb.pal { f(*p as u8); f((*p >> 8) as u8) }
+            h
+        };
+        let run = |g: &mut Gb, n: usize| {
+            let mut out = Vec::with_capacity(n);
+            for _ in 0..n {
+                g.run_until_present();
+                g.apu.out.clear();
+                out.push(hash(g));
+            }
+            out
+        };
+        run(&mut gb, 600);
+        let saved = gb.clone();
+        let first = run(&mut gb, 240);
+        gb.clone_from(&saved);
+        let second = run(&mut gb, 240);
+        match first.iter().zip(&second).position(|(a, b)| a != b) {
+            None => eprintln!("state test: 240 frames after a save and load are identical"),
+            Some(i) => {
+                eprintln!("state test: DIVERGED {i} frames after the load");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     loop {
         gb.step();
     }

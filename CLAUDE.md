@@ -129,6 +129,7 @@ from `src/main.rs`; the pairs write the same format so their outputs diff.
 | `SB_VBLOG` / `PG_VBLOG` | one line per v-blank: SameBoy's type (normal, LCD-off, artificial) against rs-pokegb's `present()` |
 | `SB_LLOG` / `PG_LLOG` | one line per scanline: LY, the LCD's own line counter, LCDC, WY and whether the window is armed. The instrument that found `current_lcd_line` |
 | `SB_PXW=lo:hi` / `PG_PXW` | every pixel the panel is offered — where the line counter put it and what landed there. The tester's side also prints BGP and both object palettes, which is how the one-pixel palette blend was pinned down. rs-pokegb's side only fires while its two line counters disagree, which is the window that matters |
+| `PG_STATETEST` | not a pair. Runs the machine in, clones it, runs on and records every frame, puts the clone back and runs on again. A field missing from `Gb`'s `Clone` -- which is all a save state and all of rewind is -- shows up as a divergence. The only check on either, since the window layer they live in is cut out of the harness |
 | `SB_PXLOG` / `PG_PXLOG` | `frame:line:path` — one line per **dot** of one scanline: fetcher state, FIFO depth, `position_in_line`, `lcd_x`, window registers |
 
 The block record carries LY and the STAT mode, so a PPU register that is right
