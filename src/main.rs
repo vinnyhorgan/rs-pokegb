@@ -83,7 +83,7 @@ use pixels::{Pixels, SurfaceTexture};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, Write};
+use std::io::Write;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -2720,7 +2720,6 @@ struct App {
     window: Option<Arc<Window>>,
     pixels: Option<Pixels<'static>>,
     audio: Option<Audio>,
-    sav: File,
     // What the .sav on disk currently holds, so that the only writes to it are
     // the ones that would change it.
     saved: Vec<u8>,
@@ -2728,6 +2727,10 @@ struct App {
     // does, and where the .sav itself went.
     rom_path: std::path::PathBuf,
     sav_path: std::path::PathBuf,
+    // The neighbour every battery save is written to before it is renamed over
+    // `sav_path`.  Kept as a field so the rename cannot ever be handed a path
+    // built differently from the one the file was written to.
+    tmp_path: std::path::PathBuf,
     // The composed 160x144 picture: the game, plus anything the overlay put on
     // top of it, in the RGBA bytes the surface wants.
     frame: Vec<u8>,
@@ -3469,9 +3472,20 @@ impl App {
         if self.gb.sram_dirty {
             self.gb.sram_dirty = false;
             if self.saved != self.gb.extram {
-                let ok = self.sav.rewind().is_ok()
-                    && self.sav.write_all(&self.gb.extram).is_ok()
-                    && self.sav.set_len(32768).is_ok();
+                // Written to a neighbour, flushed to the disk itself, and
+                // then renamed over the real file, because a rename is the one
+                // write a filesystem promises to do all at once.  Writing in
+                // place risked the save that matters most: lose power partway
+                // through and the file is half of one game and half of another,
+                // Blue's checksum rejects it, and the player loses everything
+                // rather than the last minute.
+                let ok = (|| -> std::io::Result<()> {
+                    let mut f = File::create(&self.tmp_path)?;
+                    f.write_all(&self.gb.extram)?;
+                    f.sync_all()?;
+                    fs::rename(&self.tmp_path, &self.sav_path)
+                })()
+                .is_ok();
                 // `saved` is what is known to be on disk, so it may only be
                 // moved forward by a write that worked.  Recording it first
                 // meant a single failure -- a full disk, a mount that went
@@ -3623,7 +3637,12 @@ fn main() {
     // The cartridge's battery-backed RAM.  A file that does not exist yet, or is
     // the wrong length, is padded with zeros -- Blue's own checksum then fails
     // and it offers a new game.
-    let sav = OpenOptions::new()
+    // Opened and closed again: the emulator writes the save through a
+    // temporary file and a rename, so it holds no handle on this one.  The open
+    // is still worth doing here, at the start, because it is what turns "this
+    // directory is read-only" into a message before the game has been played
+    // for an hour rather than after.
+    OpenOptions::new()
         .read(true).write(true).create(true).truncate(false)
         .open(&sav_path)
         .unwrap_or_else(|e| {
@@ -3653,10 +3672,10 @@ fn main() {
         window: None,
         pixels: None,
         audio,
-        sav,
         saved,
         rom_path,
-        sav_path,
+        sav_path: sav_path.clone(),
+        tmp_path: sav_path.with_extension("sav.tmp"),
         frame: vec![0; 160 * 144 * 4],
         alt: false,
         ctrl: false,
