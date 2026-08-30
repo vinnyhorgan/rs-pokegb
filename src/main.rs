@@ -2649,7 +2649,12 @@ impl Gb {
 // tell, and the ring is five times this, so a late frame still costs nothing.
 const AUDIO_LATENCY_MS: usize = 40;
 
-// Left shift runs this many frames per drawn one.  The emulator itself manages
+// The most real time the loop will ever try to make up in one go.  Anything
+// longer than this is a stall rather than a hiccup, and `wall_frames` throws it
+// away instead.
+const MAX_CATCHUP: usize = 4;
+
+// Left shift runs this many frames of the game per frame of real time.  The emulator itself manages
 // about fifteen times real time on one core, so this is comfortable rather than
 // ambitious -- fast enough to skip a route, slow enough not to overshoot a menu.
 const FAST_FORWARD: usize = 5;
@@ -2672,6 +2677,10 @@ struct Audio {
     _stream: cpal::Stream,
     ring: rtrb::Producer<f32>,
     rate: u32,
+    // How many samples fit in the ring, kept here rather than recomputed at the
+    // point of use: the pacing subtracts the free slots from it, so a capacity
+    // that disagreed with the real one would quietly bias the whole frame rate.
+    cap: usize,
 }
 
 struct App {
@@ -3229,41 +3238,57 @@ impl ApplicationHandler for App {
 impl App {
     // --- the frame loop ---------------------------------------------------
 
-    // How many frames to emulate before showing the next one.  Paused: none.
-    // Rewinding: none, because the picture comes out of the history instead.
-    // Fast-forwarding: a fixed handful.  Otherwise: however many it takes to
-    // top the sound back up to AUDIO_LATENCY_MS, which is what keeps the
-    // emulator running at exactly the speed of the sound card's clock rather
-    // than the speed of the monitor.
-    fn frames_due(&mut self, now: Instant) -> usize {
+    // How much real time has gone by since the last turn of this loop, counted
+    // in Game Boy frames.  A frame is 70224 cycles of a 4.194304 MHz clock,
+    // which is 16.742 ms -- 59.727 Hz, and emphatically not 60.
+    //
+    // **Every rate in the player layer is derived from this and never from the
+    // number of times round the loop.** `about_to_wait` runs about a thousand
+    // times a second and the game runs at sixty, and confusing the two is the
+    // one mistake this file keeps making: it has already made a toast last 90
+    // milliseconds instead of a second and a half, turned turbo from a clean
+    // two-on two-off into aliasing noise, run fast-forward at whatever multiple
+    // the host CPU happened to manage rather than five, and emptied twenty
+    // seconds of rewind history in a fifth of a second.
+    fn wall_frames(&mut self, now: Instant) -> usize {
+        const PERIOD: Duration = Duration::from_nanos(70224 * 1_000_000_000 / CLOCK as u64);
+        let mut real = 0;
+        while now >= self.next_frame && real < MAX_CATCHUP {
+            self.next_frame += PERIOD;
+            real += 1;
+        }
+        // Coming back from a stall -- a window manager stops asking a hidden
+        // window for frames, and winit's loop then stops going round at all --
+        // give up on the frames that were missed rather than sprinting through
+        // them.  This is why losing focus needs no special handling.
+        if now > self.next_frame + Duration::from_millis(250) {
+            self.next_frame = now;
+        }
+        real
+    }
+
+    // How many frames of the game to emulate this turn, given that many frames
+    // of real time have passed.  Paused: none.  Rewinding: none, because the
+    // picture comes out of the history instead.  Fast-forwarding: that multiple
+    // of real time.  Otherwise: however many it takes to top the sound back up
+    // to AUDIO_LATENCY_MS, which is what keeps the emulator running at exactly
+    // the speed of the sound card's crystal rather than the speed of the
+    // monitor -- and, with no sound device to follow, real time.
+    fn frames_due(&self, real: usize) -> usize {
         if self.paused || self.rewinding {
             return 0;
         }
         if self.fast {
-            return FAST_FORWARD;
+            return real * FAST_FORWARD;
         }
         if let Some(audio) = &self.audio {
-            let cap = audio.rate as usize / 5;
             let target = audio.rate as usize * AUDIO_LATENCY_MS / 1000 * 2;
-            let queued = cap - audio.ring.slots();
+            let queued = audio.cap - audio.ring.slots();
             // Whole frames only; the remainder is picked up next time.
             return target.saturating_sub(queued) * CLOCK as usize
                 / (70224 * 2 * audio.rate as usize);
         }
-        // With no sound device there is no crystal to follow, so follow the
-        // wall clock instead.  A frame is 70224 cycles of a 4.194304 MHz clock,
-        // which is 16.742 ms -- 59.727 Hz, and emphatically not 60.
-        let mut due = 0;
-        while now >= self.next_frame && due < FAST_FORWARD {
-            self.next_frame += Duration::from_nanos(70224 * 1_000_000_000 / CLOCK as u64);
-            due += 1;
-        }
-        // Coming back from a stall, give up on the frames that were missed
-        // rather than sprinting through them.
-        if now > self.next_frame + Duration::from_millis(250) {
-            self.next_frame = now;
-        }
-        due
+        real
     }
 
     // Run the machine forward by whatever is due, hand the sound over, and save
@@ -3275,22 +3300,33 @@ impl App {
     // stops asking for frames at all, it slowed to a crawl with the music still
     // playing.
     fn advance(&mut self, now: Instant) -> bool {
-        let due = self.frames_due(now);
+        let real = self.wall_frames(now);
 
-        if self.rewinding && let Some(state) = self.rewind.pop_back() {
-            self.gb.clone_from(&state);
-            self.gb.sram_dirty = true;
-            self.toast_left = self.toast_left.saturating_sub(1);
+        // A toast belongs to the player, not to the game, so it fades on real
+        // time -- the same second and a half whether the game underneath is
+        // paused, rewinding, or running at five times speed.
+        self.toast_left = self.toast_left.saturating_sub(real as u32);
+
+        // Rewind plays the history back one snapshot per real frame, and one was
+        // taken every REWIND_EVERY frames, so holding Q runs the game backwards
+        // at exactly that multiple.  Popping once per turn of the loop instead
+        // ran it back at a thousand frames a second and emptied the whole
+        // twenty-second history in a fifth of a second.
+        if self.rewinding {
+            for _ in 0..real {
+                let Some(state) = self.rewind.pop_back() else { break };
+                self.gb.clone_from(&state);
+                // The snapshot carries its own cartridge RAM, so the file on
+                // disk may now be ahead of the machine.
+                self.gb.sram_dirty = true;
+            }
         }
 
-        // These two count *frames of the game*, not turns of this loop.  The
-        // loop runs about a thousand times a second and the game runs at sixty,
-        // so counting the wrong one made a toast last 90 milliseconds instead of
-        // a second and a half, and turned turbo from a clean two-on two-off into
-        // whatever the two rates happened to alias into.
+        // `phase` counts *frames of the game*: turbo is an input to the machine
+        // and has to pulse on the machine's clock, not the host's.
+        let due = self.frames_due(real);
         for _ in 0..due {
             self.phase = self.phase.wrapping_add(1);
-            self.toast_left = self.toast_left.saturating_sub(1);
             self.apply_keys();
             self.gb.run_until_present();
             self.since_snapshot += 1;
@@ -4664,7 +4700,8 @@ fn audio_start(apu: &mut Apu) -> Option<Audio> {
     // A tenth of a second of headroom.  Only a fraction of it is ever used --
     // AUDIO_LATENCY_MS is what the pacing actually keeps in there -- and the
     // rest is slack for a late frame, so a stutter costs nothing.
-    let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(rate as usize / 5);
+    let cap = rate as usize / 5;
+    let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(cap);
     let stream = device
         .build_output_stream(
             config.into(),
@@ -4684,5 +4721,5 @@ fn audio_start(apu: &mut Apu) -> Option<Audio> {
     stream.play().ok()?;
     apu.sample_rate = rate;
     apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / rate as f64) as f32;
-    Some(Audio { _stream: stream, ring: producer, rate })
+    Some(Audio { _stream: stream, ring: producer, rate, cap })
 }
