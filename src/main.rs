@@ -1861,7 +1861,12 @@ impl Gb {
                 }
 
                 0x27 => {
-                    // DAA
+                    // DAA -- "decimal adjust A".  The Game Boy has no decimal
+                    // arithmetic, so after a normal ADD or SUB of two numbers
+                    // that were meant to be read as pairs of decimal digits,
+                    // this fixes the result up by adding or subtracting 6 to
+                    // whichever nibble overflowed 9.  Pokemon uses it for money
+                    // and for damage counters, which are stored as digits.
                     let (f, a) = (self.reg8[F], self.reg8[A]);
                     let mut tmp8 = 0;
                     let mut carry = false;
@@ -1878,13 +1883,13 @@ impl Gb {
                 }
 
                 0x2F => {
-                    // CPL
+                    // CPL -- flip every bit of A.
                     self.reg8[A] = !self.reg8[A];
                     self.set_flags(144, true, true, true, false);
                 }
 
                 0x37 | 0x3F => {
-                    // SCF / CCF
+                    // SCF sets the carry flag; CCF flips it.
                     let c = if opcode & 8 != 0 { self.reg8[F] & 16 == 0 } else { true };
                     self.set_flags(128, true, false, false, c);
                 }
@@ -1921,6 +1926,11 @@ impl Gb {
                             self.set_flags(0, self.reg8[A] != 0, false, false, false);
                         }
                         _ => {
+                            // ADD, ADC, SUB, SBC and CP are all one adder.
+                            // Subtraction is the addition of the complement
+                            // with a carry in, and the half-carry and carry
+                            // flags come out inverted, hence the two `^ neg`
+                            // below.  CP is a SUB whose result is discarded.
                             let (neg, carry, operand) = match op {
                                 0 => (false, false, operand),  // ADD
                                 1 => (false, fc, operand),     // ADC
@@ -1951,6 +1961,9 @@ impl Gb {
                     } else {
                         self.cond(opcode, 0xC9)
                     };
+                    // The condition is tested a cycle before anything else
+                    // happens, and a conditional RET costs one cycle more than
+                    // an unconditional one even when it is taken.
                     self.tick();
                     if carry {
                         self.pc = self.pop16();
@@ -1989,6 +2002,8 @@ impl Gb {
                     self.push(self.r16(((opcode >> 4) & 3) as usize));
                 }
 
+                // 0xCB is a prefix: the byte after it selects one of 256 bit
+                // and shift instructions, all of which live in `rotate`.
                 0xCB => {
                     let op = self.fetch8();
                     self.rotate(op, false);
@@ -2018,7 +2033,9 @@ impl Gb {
                 0xFB => self.ei_delay = !self.ime,
 
                 0xF8 => {
-                    // LD HL, SP + i8
+                    // LD HL, SP + i8.  The flags come from the *low byte's*
+                    // arithmetic, not the 16-bit result -- an oddity, but a
+                    // consistent one.
                     let tmp8 = self.fetch8();
                     let sp = self.sp;
                     self.set_hl(sp.wrapping_add(tmp8 as i8 as u16));
@@ -2032,13 +2049,21 @@ impl Gb {
                     self.tick();
                 }
 
+                // Everything left over is either an opcode the hardware has no
+                // meaning for, or one Blue never executes -- RST, ADD SP, i8,
+                // LD (u16), SP, STOP.  Falling through as a NOP is deliberate:
+                // see the scope note in plan.md.
                 _ => {}
             }
         }
 
+        // The instruction is done and `cycles` has moved forward by exactly its
+        // length; let the picture and the sound catch up to it.
         self.ppu_run(self.cycles);
     }
 
+    // Run the machine until a whole frame has been handed to the panel.  This is
+    // the emulator's outer loop, and everything the window does hangs off it.
     fn run_until_present(&mut self) {
         self.presented = false;
         while !self.presented {
