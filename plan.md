@@ -825,6 +825,15 @@ lockstep all agree regardless. They are settled, not open.
   drawn while `vblcount == N - 1`. Gate on `vblcount + 1 == pxlog_frame`.
 - **`pkill -f <pattern>` matches the agent's own shell.** Kill by PID, or
   `pkill -9 -x sameboy_tester`.
+- **In the player layer, a rate counted per turn of the event loop is wrong by a
+  factor of about sixteen.** `about_to_wait` runs roughly a thousand times a
+  second and the game runs at 59.7, so anything paced off the loop runs at the
+  host's speed rather than the machine's. This file has made that mistake four
+  separate times -- a toast that lasted 90 ms instead of a second and a half,
+  turbo aliased into noise, fast-forward at eighteen times speed instead of five,
+  and rewind emptying twenty seconds of history in a fifth of a second -- and
+  nothing in the harness can catch any of them, because mkharness cuts the whole
+  layer out. Every rate comes from `App::wall_frames`.
 - **`mkharness.py` splices by exact string match.** A silent `str.replace` that
   does not match produces a harness missing the hook, and the symptom is a
   feature that simply never fires. Assert every splice.
