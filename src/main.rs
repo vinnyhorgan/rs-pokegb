@@ -3159,7 +3159,7 @@ impl ApplicationHandler for App {
                             }
                             return;
                         }
-                        KeyCode::ShiftLeft => {
+                        KeyCode::ShiftLeft | KeyCode::ShiftRight => {
                             self.fast = down;
                             return;
                         }
