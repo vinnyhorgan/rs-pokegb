@@ -76,7 +76,7 @@ rendered audio: gain ratio 0.9991, waveform correlation 0.9956 over 38.6 s
 
 Two measurements are not identical, and both are places where SameBoy itself
 stops being cycle-exact: it renders a scanline that has objects or a window on
-it in one step and then reports mode 3 for a flat 300 dots (1195 of the 6922
+it in one step and then reports mode 3 for a flat 300 dots (1194 of the 6922
 STAT samples), and it resolves the sweep unit's overflow check once per APU
 block and stamps the mute it causes at the block's first cycle (2 of 1.53M
 events). `verify/README.md` has both in full.

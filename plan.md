@@ -31,7 +31,7 @@ Two measurements are *accounted for* rather than identical, and both are places
 where SameBoy deliberately stops being cycle-exact. Neither is a defect in
 rs-pokegb and neither should be "fixed" by copying it:
 
-* 1195 of the 6922 STAT samples sit inside SameBoy's batched mode 3
+* 1194 of the 6922 STAT samples sit inside SameBoy's batched mode 3
   (`mode3_batching_length`, `Core/display.c`), which renders a whole scanline in
   one step and then leaves STAT reading mode 3 for a flat 300 dots whenever the
   line has objects or a window and the h-blank STAT interrupt is off. The
@@ -641,7 +641,7 @@ on `sameboy_tester --sgb` against `GB_MODEL_SGB2` and `sgb2_boot.bin`, from a
 
 | stream | result |
 |---|---|
-| instruction lockstep | 6,619,136 instructions identical, all twelve fields |
+| instruction lockstep | 33,619,968 instructions identical, all twelve fields |
 | palettes in play, attribute map, transferred palettes | 9500/9500 each |
 | packet receiver — ready flags, bit index, partial command, mask, transfer | 9500/9500 |
 | the twelve machine-state columns other than the screen | 9500/9500 each |
@@ -653,7 +653,7 @@ Every other column of every other tape reduces the panel to four shades, so a
 palette could have been wrong in all of them and nothing would have failed —
 and one was, for as long as this section said "shipped, not verified".
 
-**What the tape found.** Eight real faults, none of which any other tape can
+**What the tape found.** Nine real faults, none of which any other tape can
 reach:
 
 * **Every non-grey pixel was the wrong colour.** `sgb_rgb` scaled 15-bit
