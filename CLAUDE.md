@@ -81,11 +81,13 @@ any difference, so they are safe to trust in a script.
   the limit; the user has been bitten by a fleet of testers eating the machine.
 - **New constants must sit after `const F_MASK`** in `src/main.rs` —
   `verify/mkharness.py` slices the file from there to build the harness.
-- **Never open a section with a `// =====` rule above the audio banner.**
-  mkharness cuts from `struct App {` to the *first* `// =====`, so a second one
-  earlier splices the window code straight back into the harness. The SGB
-  section uses dashes for exactly this reason; mkharness now asserts the banner
-  it finds is the audio one, so the trap fails loudly instead of silently.
+- **Never open a section with a `// =====` rule followed by `// Audio.`.**
+  mkharness cuts from `struct App {` to the audio banner, and finds that banner
+  by matching the rule *and* the `// Audio.` line under it — an earlier match
+  would splice the window code straight back into the harness. It asserts the
+  match is unique, so the trap now fails loudly rather than silently; a bare
+  `// =====` rule elsewhere is harmless, and the SGB section still uses dashes
+  from when it was not.
 - **The window, the input handling and the frame loop are measured by nothing.**
   mkharness drops them, so no tape can fail on them. `verify/build.sh` at least
   compiles them now; that is the whole of their coverage, and a behaviour change

@@ -1,6 +1,6 @@
 # The MrWint world-record run as a test tape
 
-`~/blue/blue_317695.bk2` is MrWint's BizHawk movie of Pokémon Blue: 317,695
+`~/blue/mrwint-pokemonblue.bk2` is MrWint's BizHawk movie of Pokémon Blue: 317,695
 frames, 88 minutes 39 seconds, against exactly the ROM in this repo (SHA1
 `d7037c83…`). It is a real, complete run -- it ends in the Hall of Fame -- and
 this directory replays it.
