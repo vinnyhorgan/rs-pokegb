@@ -424,6 +424,8 @@ Against the fetcher of §4:
 |---|---|
 | re-running the WY comparison on every WY or LCDC write | **catastrophic**: 15976 of the first 41583 AGB frames wrong, from frame 450 on. SameBoy's `wy_check` is scheduled to an 8-dot boundary and compares against `ly_for_comparison`; an immediate comparison is not an approximation of it. Measured on DMG only, where it was a no-op, and nearly shipped — always measure both tapes |
 | WX at `cycles - 3` (SameBoy's `WRITE_CPU`, translated literally) | leaves all 29 frames; `- 2` leaves one; `- 1` leaves none |
+| clearing LY at dot 6 on AGB instead of 8, so that the 153 window is the six dots `display.c`'s two `GB_SLEEP`s read as | **wrong**: block 1 of the movie alone has six instructions where SameBoy still reads 153 and this reads 0. The display state machine has a divisor of 2 and the AGB handoff rotates `ppu_dot` against SameBoy's line counter, so a `GB_SLEEP` count is not a dot count — §10 again. The measured widths are 4 on DMG and 8 on AGB, and the comment at the clear now says so |
+| re-running the WY comparison on every WY or LCDC write, **paired with disarming at the 153 wrap** | this one *works*, and is what the code does now — `39995ac`. The catastrophic result above is the unpaired version. Left in the table because the entry above it reads as a prohibition and is not one |
 
 ### 4.2 LY and the STAT mode, at instruction resolution
 
