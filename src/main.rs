@@ -2483,7 +2483,7 @@ fn sgb_rgb(c: u16) -> u32 {
 // -----------------------------------------------------------------------------
 
 const STATE_MAGIC: &[u8; 8] = b"RSPOKEGB";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 trait Pack {
     fn pack(&self, out: &mut Vec<u8>);
@@ -2519,11 +2519,14 @@ impl Pack for usize {
         out.extend_from_slice(&(*self as u64).to_le_bytes());
     }
     fn unpack(&mut self, input: &mut &[u8]) {
-        let mut v = [0u8; 8];
-        for b in &mut v {
-            b.unpack(input);
+        // All eight bytes or none: reading a partial word would leave a value
+        // that was never written and, worse, leave the cursor mid-field so that
+        // every field after it came back shifted.
+        if input.len() >= 8 {
+            let (head, rest) = input.split_at(8);
+            *self = u64::from_le_bytes(head.try_into().unwrap()) as usize;
+            *input = rest;
         }
-        *self = u64::from_le_bytes(v) as usize;
     }
 }
 
@@ -2553,6 +2556,13 @@ impl<T: Pack, const N: usize> Pack for [T; N] {
 
 // Only the cartridge's save RAM is a Vec, and it is always 32 KB; the length
 // goes in front of it anyway so that a state file is self-describing.
+//
+// The length that comes back has to be the length that is already there, not
+// merely a length the file can supply.  A bigger one would swallow the whole
+// rest of the file into the save RAM: every later field would silently keep the
+// running machine's value, the file would still account for exactly its own
+// bytes, and the load would report success while handing back a machine that is
+// half of one save and half of another.
 impl Pack for Vec<u8> {
     fn pack(&self, out: &mut Vec<u8>) {
         self.len().pack(out);
@@ -2561,7 +2571,7 @@ impl Pack for Vec<u8> {
     fn unpack(&mut self, input: &mut &[u8]) {
         let mut n = 0usize;
         n.unpack(input);
-        if input.len() >= n {
+        if n == self.len() && input.len() >= n {
             let (head, rest) = input.split_at(n);
             self.clear();
             self.extend_from_slice(head);
@@ -2629,12 +2639,27 @@ pack_struct!(Noise {
 // has room for the truth.
 type Rejected = (&'static str, &'static str);
 
+// FNV-1a over the whole file but its last four bytes, which are this.  A state
+// file is otherwise nothing but raw fields with no redundancy in it at all, so
+// nothing in the bytes says whether they are still the bytes that were written
+// -- and every field comes back without a range check, several of them straight
+// into an array index.  One flipped bit was an index out of bounds, from a file
+// on the player's own disk.  Thirty-two bits makes it a rejection instead.
+fn state_hash(bytes: &[u8]) -> u32 {
+    let mut h = 2166136261u32;
+    for b in bytes {
+        h = (h ^ *b as u32).wrapping_mul(16777619);
+    }
+    h
+}
+
 impl Gb {
     fn to_state(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(STATE_MAGIC);
         STATE_VERSION.pack(&mut out);
         self.pack(&mut out);
+        state_hash(&out).pack(&mut out);
         out
     }
 
@@ -2652,17 +2677,52 @@ impl Gb {
         const CORRUPT: Rejected = ("IS CORRUPT", "is not a state file this emulator wrote");
         const OLD: Rejected =
             ("IS OLD BUILD", "was written by a build whose machine was a different shape");
-        if bytes.len() < 12 || &bytes[..8] != STATE_MAGIC {
+        if bytes.len() < 16 || &bytes[..8] != STATE_MAGIC {
+            return Err(CORRUPT);
+        }
+        // Damaged before different.  A file whose own checksum does not cover
+        // it was truncated or rotted, whatever its length claims; a file that
+        // checksums and is still the wrong length or version is intact and
+        // simply not ours.  Deciding that in this order is the difference
+        // between sending someone to look at their disk and sending them to
+        // look for yesterday's binary.  It is also the cheaper order: the
+        // length comparison has to build a whole state to have something to
+        // compare against.
+        let (body, sum) = bytes.split_at(bytes.len() - 4);
+        let mut want = 0u32;
+        want.unpack(&mut &sum[..]);
+        if want != state_hash(body) {
             return Err(CORRUPT);
         }
         let mut version = 0u32;
-        let mut input = &bytes[8..];
-        version.unpack(&mut input);
+        version.unpack(&mut &bytes[8..12]);
         if version != STATE_VERSION || bytes.len() != self.to_state().len() {
             return Err(OLD);
         }
+        let mut input = &body[12..];
         self.unpack(&mut input);
-        if input.is_empty() { Ok(()) } else { Err(OLD) }
+        if !input.is_empty() {
+            return Err(OLD);
+        }
+        // Intact is not the same as sane: a file this build wrote against a
+        // different cartridge would restore bank registers that point past the
+        // end of this one, and both are used as offsets with no further check.
+        // Mask them the way the bus masks them on a write.
+        self.rom1 &= (self.rom.len() - 1) & !0x3FFF;
+        self.extrambank &= (self.extram.len().max(1) - 1) & !0x1FFF;
+        // And the handful of fields the renderer indexes arrays with.  These
+        // cannot be wrong in a file that passed the hash, so this is not a
+        // check on corruption -- it is a check on a file someone made by hand.
+        if self.line > 153
+            || self.ppu_dot > 456
+            || self.n_objs > 10
+            || self.lcd_x > 160
+            || !matches!(self.sgb.players, 1 | 2 | 4)
+            || self.sgb.player >= self.sgb.players
+        {
+            return Err(CORRUPT);
+        }
+        Ok(())
     }
 }
 
