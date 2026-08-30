@@ -95,8 +95,15 @@ any difference, so they are safe to trust in a script.
   handler.** winit's event loop stops going round entirely when the window stops
   receiving frame callbacks -- measured at two iterations per two seconds
   against nine thousand -- so anything paced off redraws runs at the monitor's
-  refresh rate at best and stops at worst. Losing focus pauses the game for the
-  same reason. Do not move emulation back into `RedrawRequested`.
+  refresh rate at best and stops at worst. Do not move emulation back into
+  `RedrawRequested`.
+- **Every rate in the player layer comes from `App::wall_frames`, never from the
+  number of times round the loop.** `about_to_wait` runs about a thousand times a
+  second and the game runs at sixty. This file has made that mistake four times:
+  a toast that lasted 90 ms instead of a second and a half, turbo aliased into
+  noise, fast-forward running at whatever multiple the host CPU managed instead
+  of five, and rewind emptying twenty seconds of history in a fifth of a second.
+  Nothing in the harness can catch it -- add a rate here and check it by hand.
 - **Running the emulator from an agent shell will not show you the play
   experience.** The window opens but never becomes visible, so the loop stalls
   after about two seconds and the game runs at a couple of frames a second.

@@ -123,11 +123,12 @@ a pause screen that lists every key there is, which is the whole of the manual:
 | W A S D | d-pad |
 | K / J | A / B |
 | Enter / Backspace | Start / Select |
-| Left Shift | 5× speed while held, muted |
+| Shift | 5× speed while held, muted |
 | I / U | turbo A / B while held, 15 presses a second |
 | Q | rewind, 6× backwards through the last 20 seconds |
 | F1 – F4 | save state, to a file beside the ROM |
 | 1 – 4 | load state |
+| - / = | volume down / up, eleven steps, nought is mute |
 | Escape | pause |
 | F12 | screenshot, as a 4× PNG beside the ROM |
 | Ctrl+R | reset |
@@ -136,10 +137,14 @@ a pause screen that lists every key there is, which is the whole of the manual:
 
 Save states are written to `<rom>.state1` … `<rom>.state4` as they are taken, so
 they outlive the window; the copy kept in memory is only what makes loading one
-instant. The game pauses when the window
-loses focus — a window manager stops asking a hidden window for frames, which
-stops the event loop, so a backgrounded emulator cannot keep time however it is
-written. Pausing makes that a decision rather than a glitch.
+instant. Screenshots land beside the ROM too, as `shot-001.png` upwards.
+
+The game keeps running when the window loses focus, and everything held down is
+let go of so nothing is stuck when it comes back. It does stop while the window
+is *hidden*, because a window manager stops asking a hidden window for frames and
+the event loop then stops going round at all — but that is handled where it
+happens: more than a quarter of a second of missed time is thrown away rather
+than sprinted through, and the sound drains to silence on its own.
 
 `Gb` is one flat struct of plain data, which is why rewind is a ring of clones
 of it and a state file is 278 KB of its fields written out in order. The field
