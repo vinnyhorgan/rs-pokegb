@@ -92,6 +92,7 @@ if [ "$missing" -ne 0 ]; then
 
 Copy those from the old machine, then verify with:
     verify/run.sh ~/blue/SameBoy                 # DMG tape
+    verify/sgb.sh        ~/blue/SameBoy
     verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
     verify/tas/deep.sh   ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
 EOF
@@ -101,11 +102,13 @@ fi
 say "done -- now prove it moved intact"
 cat <<'EOF'
     verify/run.sh ~/blue/SameBoy
+    verify/sgb.sh ~/blue/SameBoy
     verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
     verify/tas/deep.sh   ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
     MOVIE=geg verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
     MOVIE=geg verify/tas/deep.sh   ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
 
-All three must print PASS and "summary matches".  If they do, the move is
-exact: the expected files pin every number, so a machine that differs fails.
+All six must print PASS and "summary matches".  If they do, the move is exact:
+the expected files pin every number, so a machine that differs fails.  Do not
+leave sgb.sh out -- it is the only one of the six that can see a colour.
 EOF

@@ -88,6 +88,7 @@ This is the part that matters, and it is why the expected files exist:
 
 ```sh
 verify/run.sh ~/blue/SameBoy
+verify/sgb.sh ~/blue/SameBoy
 verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
 verify/tas/deep.sh   ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
 MOVIE=geg verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
@@ -95,9 +96,10 @@ MOVIE=geg verify/tas/deep.sh   ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin
 ```
 
 Every one must print `PASS` and `summary matches`. Those summaries are diffed
-against `verify/expected.txt`, `verify/tas/expected-wr.txt` and
-`expected-geg.txt`, which pin every number down to the instruction count — so a
-machine that reproduces the environment inexactly fails loudly instead of
+against `verify/expected.txt`, `verify/expected-sgb.txt`,
+`verify/tas/expected-wr.txt` and `expected-geg.txt`, which pin every number down
+to the instruction count — so a machine that reproduces the environment
+inexactly fails loudly instead of
 quietly producing different numbers.
 
 ## Arch packages
