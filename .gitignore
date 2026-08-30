@@ -1,6 +1,9 @@
 target/
 rom.gb
 rom.sav
+purergb.gb
+purergb.sav
+purergb.state*
 verify/tas/gbdrv
 verify/tas/run/
 verify/tas/run-*/

@@ -3871,14 +3871,17 @@ fn die(what: &str, e: impl std::fmt::Display) -> ! {
 
 fn main() {
     // The ROM to play, and beside it the save file for it.  With no argument it
-    // is rom.gb in the working directory, which is how this has always started.
+    // is purergb.gb in the working directory: PureRGB is what this emulator is
+    // for now, and stock Blue is the thing it was built against.  `verify/`
+    // still reaches for rom.gb by name, so the two live side by side and
+    // neither shadows the other.
     // `args_os`, not `args`: a path is bytes on this platform and `args` panics
     // during iteration on any argument that is not valid Unicode, which is a
     // perfectly legal filename.
-    let path = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap_or_else(|| "rom.gb".into()));
+    let path = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap_or_else(|| "purergb.gb".into()));
     let rom = fs::read(&path).unwrap_or_else(|e| {
         eprintln!("rs-pokegb: could not read {}: {e}", path.display());
-        eprintln!("usage: rs-pokegb [path to a Pokemon Blue ROM]   (default: rom.gb)");
+        eprintln!("usage: rs-pokegb [path to a Pokemon Blue ROM]   (default: purergb.gb)");
         std::process::exit(1);
     });
     // Not an identity check -- this emulator will happily try to run anything

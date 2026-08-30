@@ -120,12 +120,14 @@ verify/run.sh /path/to/patched/SameBoy
 
 ```
 cargo build --release
-./target/release/rs-pokegb pokemon-blue.gb
+./target/release/rs-pokegb purergb.gb
 ```
 
-With no argument it looks for `rom.gb` in the working directory. The battery
-save is the ROM's name with `.sav` instead, written the moment the game writes
-it.
+With no argument it looks for `purergb.gb` in the working directory — **Pokémon
+PureRGB**, the pokered-based romhack this emulator now targets. Stock Blue still
+runs, and is still what `verify/` measures against; pass it as an argument. The
+battery save is the ROM's name with `.sav` instead, written the moment the game
+writes it.
 
 There are no settings, no config file and no key rebinding. **Escape** brings up
 a pause screen that lists every key there is, which is the whole of the manual:
