@@ -3536,7 +3536,11 @@ fn main() {
     // The ROM to play, and beside it the save file for it.  With no argument it
     // is rom.gb in the working directory, which is how this has always started.
     let path = std::env::args().nth(1).unwrap_or_else(|| "rom.gb".into());
-    let rom = fs::read(&path).unwrap_or_else(|e| panic!("could not read {path}: {e}"));
+    let rom = fs::read(&path).unwrap_or_else(|e| {
+        eprintln!("rs-pokegb: could not read {path}: {e}");
+        eprintln!("usage: rs-pokegb [path to a Pokemon Blue ROM]   (default: rom.gb)");
+        std::process::exit(1);
+    });
     let rom_path = std::path::PathBuf::from(&path);
     let sav_path = rom_path.with_extension("sav");
 
@@ -3545,7 +3549,11 @@ fn main() {
     // and it offers a new game.
     let sav = OpenOptions::new()
         .read(true).write(true).create(true).truncate(false)
-        .open(&sav_path).unwrap();
+        .open(&sav_path)
+        .unwrap_or_else(|e| {
+            eprintln!("rs-pokegb: could not open {}: {e}", sav_path.display());
+            std::process::exit(1);
+        });
     let mut extram = fs::read(&sav_path).unwrap_or_default();
     extram.resize(32768, 0);
     // What is on disk right now, so the first thing the game writes is compared
