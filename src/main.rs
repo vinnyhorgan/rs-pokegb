@@ -2856,6 +2856,9 @@ struct App {
     next_frame: Instant,
     next_present: Instant,
 
+    // Whether the last redraw's failure has already been said out loud.
+    complained: bool,
+
     toast: String,
     toast_left: u32,
     shots: u32,
@@ -3654,8 +3657,17 @@ impl App {
 
         if let Some(pixels) = &mut self.pixels {
             pixels.frame_mut().copy_from_slice(&self.frame);
-            if let Err(e) = pixels.render() {
-                eprintln!("render: {e}");
+            match pixels.render() {
+                // Once per run of failures.  A surface that has gone away --
+                // which a minimised window is, on some compositors -- fails on
+                // every redraw, and sixty copies a second of the same sentence
+                // bury whatever else stderr had to say.
+                Err(e) if !self.complained => {
+                    self.complained = true;
+                    eprintln!("render: {e}");
+                }
+                Ok(()) => self.complained = false,
+                Err(_) => {}
             }
         }
     }
@@ -3847,6 +3859,7 @@ fn main() {
         since_snapshot: 0,
         next_frame: Instant::now(),
         next_present: Instant::now(),
+        complained: false,
         toast: String::new(),
         toast_left: 0,
         shots: 0,
