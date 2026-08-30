@@ -809,8 +809,8 @@ impl Gb {
 //
 //   0x0000  cartridge bank 0        fixed
 //   0x2000  cartridge bank 0        writes here pick the bank for 0x4000
-//   0x4000  cartridge bank N        switchable
-//   0x6000  cartridge bank N        writes here pick the save-memory bank
+//   0x4000  cartridge bank N        switchable; writes pick the save-RAM bank
+//   0x6000  cartridge bank N        switchable; writes here are ignored
 //   0x8000  video memory            unreachable while the chip is drawing
 //   0xA000  save memory             on the cartridge, battery-backed
 //   0xC000  work memory
@@ -819,14 +819,20 @@ impl Gb {
 //
 // Note the cartridge's "write" ranges are not writable memory at all -- the
 // cartridge has no RAM there.  Writing to them is how you talk to the chip on
-// the cartridge that does the bank switching.
+// the cartridge that does the bank switching.  Two of the four registers an
+// MBC3 has are not implemented: 0x0000 enables and disables the save RAM, which
+// is simply always enabled here, and 0x6000 latches the real-time clock, which
+// this cartridge has and Blue never reads.  Both are in `plan.md` 9.
 // ---------------------------------------------------------------------------
 
 impl Gb {
     fn mem8(&mut self, addr: u16, val: u8, write: bool) -> u8 {
-        // Every access costs one memory cycle, and spending it *first* matters:
-        // the video chip is a dot further on by the time the access lands, and
-        // that dot decides whether a write to video memory survives.
+        // Every access costs one memory cycle, and it is spent first, before the
+        // access is decoded.  Note what this does *not* do: `tick` moves the
+        // clock, not the video chip.  Only the 0xFE00-and-up arm below pulls the
+        // chip forward, so a video-memory access is decided against the dot the
+        // last catch-up left -- the end of the previous instruction.  That lag
+        // is what `VRAM_LOCK_DOT` was fitted around; see the constant.
         self.tick();
         let a = addr as usize;
         match addr >> 13 {
@@ -1020,8 +1026,10 @@ impl Gb {
                     }
                     return self.io[JOYP];
                 }
-                // 0xFF41 is the status register.  Only its mode bits are
-                // computed -- the rest is whatever was written.
+                // 0xFF41 is the status register, and only its mode bits come
+                // back: the coincidence flag, the four interrupt enables and
+                // the always-set bit 7 are not modelled and read as zero.  The
+                // game's one read of it is `ldh a, [rSTAT] / and $3`.
                 if addr == 0xFF41 {
                     return self.stat_mode();
                 }
@@ -1767,8 +1775,10 @@ impl Gb {
             }
             // The OAM DMA copies 160 bytes at one byte per machine cycle,
             // independently of the CPU, and this is where it advances.  0xA1 is
-            // the idle marker; 0xA0 and above is the two-cycle warm-up before
-            // the first byte moves.
+            // the idle marker, 0xFF the warm-up cycle before the first byte
+            // moves and 0xA0 the trailing one after the last; the `>= 0xA0`
+            // branch below serves both of those, which is why it reads as one
+            // thing and is two.
             if self.dma_dest != 0xA1 {
                 self.dma_acc += 1;
                 if self.dma_acc == 4 {
