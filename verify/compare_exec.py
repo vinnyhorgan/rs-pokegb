@@ -66,6 +66,14 @@ if is_blocks(sb):
         # the last block of a run is short; a short block that matches as far as
         # it goes is one side stopping, not a divergence
         if i == n - 1 and a[i][1] != b[i][1]:
+            # ... but only if the two runs are about the same length.  One side
+            # producing a fraction of the other's blocks is an emulator that
+            # stopped, not a tape that ran out, and forgiving it printed
+            # "identical over 5 full blocks" and exited 0.
+            if n < 0.9 * max(len(a), len(b)):
+                print(f"one side stopped early: {len(a)} blocks from SameBoy, "
+                      f"{len(b)} from rs-pokegb")
+                sys.exit(1)
             short = min(a[i][1], b[i][1])
             print(f"identical over {i} full blocks ({i * 65536} instructions), "
                   f"then one side ran out {short} into block {i}")

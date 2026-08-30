@@ -57,11 +57,21 @@ def report(a, b, order, what):
     common = sorted(set(a) & set(b))
     print(f"-- {what}: {len(common)} samples in common")
     if not common:
-        return 0
+        # Two empty files have nothing that differs, which used to be reported
+        # as agreement and exit 0.  A run that produced no samples at all is a
+        # harness that died, and the whole point of this script is to notice.
+        print("   NOTHING TO COMPARE -- one of the two runs produced no samples")
+        return 1
     bad_total = 0
     for k in order:
         have = [v for v in common if k in a[v] and k in b[v]]
         if not have:
+            # A column one side stopped emitting was skipped in silence, so a
+            # stream that lost a whole region still reported every remaining
+            # region as identical.
+            if any(k in a[v] for v in common) or any(k in b[v] for v in common):
+                print(f"   {k} {NAMES[k]:11s} MISSING from one of the two runs")
+                bad_total += 1
             continue
         bad = [v for v in have if a[v][k] != b[v][k]]
         note = ''

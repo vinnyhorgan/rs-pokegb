@@ -24,15 +24,23 @@ def read(path):
 
 
 sb, pg = read(sys.argv[1]), read(sys.argv[2])
-# drop whatever SameBoy's boot ROM does before the game gets the LCD
-sb = sb[len(sb) - len(pg):] if len(sb) > len(pg) else sb
-if len(sb) != len(pg):
+# Drop whatever SameBoy's boot ROM does before the game gets the LCD -- one
+# transition, in every run measured so far.  Aligning by *length* alone, which is
+# what this did, meant the count check below could never fire in the direction
+# that matters: rs-pokegb emitting fewer transitions simply trimmed more off
+# SameBoy's front and every survivor then agreed.  Emitting none at all reported
+# "no LCD transitions in either run" and passed.  So the prefix is bounded.
+PREFIX = 4
+prefix = len(sb) - len(pg)
+if not 0 <= prefix <= PREFIX:
     print(f"different number of transitions: SameBoy {len(sb)}, rs-pokegb {len(pg)}")
     sys.exit(1)
+sb = sb[prefix:]
 
 if not sb:
-    print("no LCD transitions in either run")
-    sys.exit(0)
+    print("no LCD transitions in either run -- Pokemon turns the LCD off to "
+          "build a map, so this is a broken tape rather than a clean one")
+    sys.exit(1)
 
 base = sb[0][0] - pg[0][0]
 bad = [(i, s, p) for i, (s, p) in enumerate(zip(sb, pg))

@@ -31,6 +31,13 @@ sb = sb[i0:]
 print(f"aligned after {i0} SameBoy boot events; {len(sb)} SameBoy / {len(pg)} rs-pokegb events")
 
 n = min(len(sb), len(pg))
+# The two runs end at different instructions, so one stream outrunning the other
+# by a percent or two is expected.  One being a fraction of the other is a stream
+# that stopped, and comparing only the overlap of that used to report "13 of the
+# 13 overlapping events are identical" and exit 0.
+if n < 0.9 * max(len(sb), len(pg)):
+    print(f"one stream stopped early: {len(sb)} SameBoy / {len(pg)} rs-pokegb events")
+    sys.exit(1)
 dt = collections.Counter()
 early = 0
 kindbad = None
