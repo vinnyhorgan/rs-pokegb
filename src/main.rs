@@ -2650,6 +2650,19 @@ macro_rules! pack_struct {
     };
 }
 
+// Every field of the machine, in one list per struct, and both the reader and
+// the writer are generated from it -- so a field can be forgotten but the two
+// halves cannot disagree about one.  `PG_STATETEST` catches a forgotten field
+// by running the machine on and restoring over it, which leaves exactly two
+// deliberate omissions to name here:
+//
+//   Gb::rom    the cartridge.  It is an `Arc<[u8]>` shared with the loader and
+//              never written; putting it in would multiply the size of every
+//              state file by sixteen to carry a byte-for-byte copy of a file
+//              the player already has on disk.
+//   Apu::out   the samples staged for the sound card.  Host-side, not machine
+//              state, and `reattach` clears it after every restore so that a
+//              state does not replay a fortieth of a second of old audio.
 pack_struct!(Gb {
     rom1, extram, extrambank, sram_dirty, io, video_ram, work_ram, reg8, pc,
     sp, ime, ei_delay, halt, agb, blank_frame, since_present, ppu_dot, line,
