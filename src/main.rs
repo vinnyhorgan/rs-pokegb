@@ -2597,6 +2597,11 @@ pack_struct!(Noise {
     did_step_counter, alignment, delayed_start
 });
 
+// Why a state file was turned down: what to put in the corner of the screen,
+// which has room for about twenty characters, and what to put on stderr, which
+// has room for the truth.
+type Rejected = (&'static str, &'static str);
+
 impl Gb {
     fn to_state(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -2616,18 +2621,21 @@ impl Gb {
     // The length check is also what makes `unpack` safe: it runs only once the
     // file is known to account for exactly as many bytes as one of ours does.
     // It cannot tell one game's state from another's -- there is only one game.
-    fn load_state(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+    fn load_state(&mut self, bytes: &[u8]) -> Result<(), Rejected> {
+        const CORRUPT: Rejected = ("IS CORRUPT", "is not a state file this emulator wrote");
+        const OLD: Rejected =
+            ("IS OLD BUILD", "was written by a build whose machine was a different shape");
         if bytes.len() < 12 || &bytes[..8] != STATE_MAGIC {
-            return Err("IS NOT A STATE");
+            return Err(CORRUPT);
         }
         let mut version = 0u32;
         let mut input = &bytes[8..];
         version.unpack(&mut input);
         if version != STATE_VERSION || bytes.len() != self.to_state().len() {
-            return Err("IS ANOTHER BUILD");
+            return Err(OLD);
         }
         self.unpack(&mut input);
-        if input.is_empty() { Ok(()) } else { Err("IS ANOTHER BUILD") }
+        if input.is_empty() { Ok(()) } else { Err(OLD) }
     }
 }
 
@@ -3004,9 +3012,9 @@ impl App {
             let mut gb = self.gb.clone();
             match gb.load_state(&bytes) {
                 Ok(()) => self.slots[slot] = Some(Box::new(gb)),
-                Err(why) => {
-                    eprintln!("{}: {}", self.state_path(slot).display(), why);
-                    self.say(format!("STATE {} {}", slot + 1, why));
+                Err((short, long)) => {
+                    eprintln!("{}: {long}", self.state_path(slot).display());
+                    self.say(format!("STATE {} {short}", slot + 1));
                     return;
                 }
             }
