@@ -3441,12 +3441,11 @@ impl App {
         self.draw_overlay(&mut frame);
         self.frame = frame;
 
-        if let (Some(pixels), Some(window)) = (&mut self.pixels, &self.window) {
+        if let Some(pixels) = &mut self.pixels {
             pixels.frame_mut().copy_from_slice(&self.frame);
             if let Err(e) = pixels.render() {
                 eprintln!("render: {e}");
             }
-            let _ = window;
         }
     }
 }
