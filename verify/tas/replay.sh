@@ -53,10 +53,20 @@ ln -sf "$ROM" "$W/pg/rom.gb"
     PG_TRACE=pg.txt PG_HWFRAMES="$N" "$HARNESS" >/dev/null 2>&1 ) || exit 1
 python3 - "$W/gb.txt" "$W/pg/pg.txt" <<'PY'
 import sys
+# rs-pokegb starts from a handoff and gambatte does not, so the frames before
+# the two first agree are not comparable and are dropped.  The floor is the
+# point of this constant: with no bound on how late that first agreement may
+# come, a run that disagreed for three hundred thousand frames and then matched
+# on the last one had nothing left to compare and printed a pass.
+START = 198
 def load(p): return {int(l.split()[0]): tuple(l.split()[3:]) for l in open(p)}
 g, p = load(sys.argv[1]), load(sys.argv[2])
 c = sorted(set(g) & set(p))
 ok = [i for i in c if g[i] == p[i]]
+if not ok or ok[0] > START:
+    print("rs-pokegb: does not agree with gambatte until frame %s, and should by %d"
+          % (ok[0] if ok else "ever", START))
+    sys.exit(1)
 bad = [i for i in c if i >= ok[0] and g[i] != p[i]]
 print("rs-pokegb: follows gambatte from frame %d to %s" %
       (ok[0], bad[0] - 1 if bad else c[-1]))
