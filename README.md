@@ -126,7 +126,7 @@ a pause screen that lists every key there is, which is the whole of the manual:
 | Left Shift | 5× speed while held, muted |
 | I / U | turbo A / B while held, 15 presses a second |
 | Q | rewind, 6× backwards through the last 20 seconds |
-| F1 – F4 | save state |
+| F1 – F4 | save state, to a file beside the ROM |
 | 1 – 4 | load state |
 | Escape | pause |
 | F12 | screenshot, as a 4× PNG beside the ROM |
@@ -134,13 +134,17 @@ a pause screen that lists every key there is, which is the whole of the manual:
 | Alt+Enter | fullscreen |
 | C | Super Game Boy colours on/off |
 
-Save states live in memory and are gone when the window closes; the cartridge's
-own battery save is the one that persists. The game pauses when the window
+Save states are written to `<rom>.state1` … `<rom>.state4` as they are taken, so
+they outlive the window; the copy kept in memory is only what makes loading one
+instant. The game pauses when the window
 loses focus — a window manager stops asking a hidden window for frames, which
 stops the event loop, so a backgrounded emulator cannot keep time however it is
 written. Pausing makes that a decision rather than a glitch.
 
-`Gb` is one flat struct of plain data, which is why a save state is
-`gb.clone()` and rewind is a ring of them. `PG_STATETEST` in the harness checks
-that the clone is complete: it saves, runs 240 frames, restores, runs them
-again, and compares every frame of both.
+`Gb` is one flat struct of plain data, which is why rewind is a ring of clones
+of it and a state file is 278 KB of its fields written out in order. The field
+lists are written down once and the reader and the writer are generated from
+them, so they cannot drift apart — and `PG_STATETEST` in the harness catches a
+field left off a list entirely: it saves, runs 240 frames, then restores both a
+clone and a state file into the machine that ran on, runs 240 frames from each,
+and compares every one against the original.

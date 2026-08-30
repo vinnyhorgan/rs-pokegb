@@ -950,15 +950,36 @@ fn main() {
         };
         run(&mut gb, 600);
         let saved = gb.clone();
+        let bytes = gb.to_state();
         let first = run(&mut gb, 240);
+
+        // A clone of the machine, which is what a rewind snapshot is.
         gb.clone_from(&saved);
-        let second = run(&mut gb, 240);
-        match first.iter().zip(&second).position(|(a, b)| a != b) {
-            None => eprintln!("state test: 240 frames after a save and load are identical"),
-            Some(i) => {
-                eprintln!("state test: DIVERGED {i} frames after the load");
-                std::process::exit(1);
+        let by_clone = run(&mut gb, 240);
+
+        // And the same state after a trip through the bytes a save state file
+        // holds, restored into a machine that has since run on -- so a field
+        // left off a pack list shows up as a divergence rather than as a value
+        // that happened to be right.
+        if !gb.load_state(&bytes) {
+            eprintln!("state test: the state file was rejected");
+            std::process::exit(1);
+        }
+        let by_file = run(&mut gb, 240);
+
+        let mut bad = false;
+        for (what, got) in [("a clone", &by_clone), ("a state file", &by_file)] {
+            match first.iter().zip(got).position(|(a, b)| a != b) {
+                None => eprintln!("state test: 240 frames after {what} are identical"),
+                Some(i) => {
+                    eprintln!("state test: {what} DIVERGED {i} frames in");
+                    bad = true;
+                }
             }
+        }
+        eprintln!("state test: a state is {} bytes", bytes.len());
+        if bad {
+            std::process::exit(1);
         }
         return;
     }

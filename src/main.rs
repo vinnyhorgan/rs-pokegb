@@ -2438,6 +2438,194 @@ fn sgb_rgb(c: u16) -> u32 {
 }
 
 // -----------------------------------------------------------------------------
+// Save states on disk.
+//
+// The machine is plain data, so writing one out is a matter of visiting every
+// field exactly once.  The lists at the bottom of this section are the only
+// place that visit is written down, and the macro builds the write and the read
+// from the same list -- so the two cannot drift apart, which is the failure this
+// kind of code usually has.  A field left off a list altogether would still be a
+// bug, and that is what `PG_STATETEST` is for: it round-trips a state through
+// bytes and then runs 240 frames from the original and from the copy, which a
+// forgotten field diverges.
+//
+// Two fields are deliberately not written.  The ROM is the cartridge, which is
+// already loaded and is the same one either way.  The APU's staging buffer holds
+// at most one frame of sound on its way to the sound card, and is empty at every
+// point a state can be taken.
+// -----------------------------------------------------------------------------
+
+const STATE_MAGIC: &[u8; 8] = b"RSPOKEGB";
+const STATE_VERSION: u32 = 1;
+
+trait Pack {
+    fn pack(&self, out: &mut Vec<u8>);
+    // Reading stops short rather than panicking on a truncated file: whatever is
+    // left keeps the value it had, and the length check in `load_state` is what
+    // actually rejects the file.
+    fn unpack(&mut self, input: &mut &[u8]);
+}
+
+macro_rules! pack_number {
+    ($($t:ty),*) => { $(
+        impl Pack for $t {
+            fn pack(&self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+            fn unpack(&mut self, input: &mut &[u8]) {
+                const N: usize = size_of::<$t>();
+                if input.len() >= N {
+                    let (head, rest) = input.split_at(N);
+                    *self = <$t>::from_le_bytes(head.try_into().unwrap());
+                    *input = rest;
+                }
+            }
+        }
+    )* };
+}
+pack_number!(u8, u16, u32, f32);
+
+// Written as eight bytes rather than as a native word, so a state file does not
+// depend on how wide a pointer is on the machine that wrote it.
+impl Pack for usize {
+    fn pack(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(*self as u64).to_le_bytes());
+    }
+    fn unpack(&mut self, input: &mut &[u8]) {
+        let mut v = [0u8; 8];
+        for b in &mut v {
+            b.unpack(input);
+        }
+        *self = u64::from_le_bytes(v) as usize;
+    }
+}
+
+impl Pack for bool {
+    fn pack(&self, out: &mut Vec<u8>) {
+        out.push(*self as u8);
+    }
+    fn unpack(&mut self, input: &mut &[u8]) {
+        let mut b = 0u8;
+        b.unpack(input);
+        *self = b != 0;
+    }
+}
+
+impl<T: Pack, const N: usize> Pack for [T; N] {
+    fn pack(&self, out: &mut Vec<u8>) {
+        for v in self {
+            v.pack(out);
+        }
+    }
+    fn unpack(&mut self, input: &mut &[u8]) {
+        for v in self {
+            v.unpack(input);
+        }
+    }
+}
+
+// Only the cartridge's save RAM is a Vec, and it is always 32 KB; the length
+// goes in front of it anyway so that a state file is self-describing.
+impl Pack for Vec<u8> {
+    fn pack(&self, out: &mut Vec<u8>) {
+        self.len().pack(out);
+        out.extend_from_slice(self);
+    }
+    fn unpack(&mut self, input: &mut &[u8]) {
+        let mut n = 0usize;
+        n.unpack(input);
+        if input.len() >= n {
+            let (head, rest) = input.split_at(n);
+            self.clear();
+            self.extend_from_slice(head);
+            *input = rest;
+        }
+    }
+}
+
+macro_rules! pack_struct {
+    ($t:ident { $($f:ident),* $(,)? }) => {
+        impl Pack for $t {
+            fn pack(&self, out: &mut Vec<u8>) { $(self.$f.pack(out);)* }
+            fn unpack(&mut self, input: &mut &[u8]) { $(self.$f.unpack(input);)* }
+        }
+    };
+}
+
+pack_struct!(Gb {
+    rom1, extram, extrambank, sram_dirty, io, video_ram, work_ram, reg8, pc,
+    sp, ime, ei_delay, halt, agb, blank_frame, since_present, ppu_dot, line,
+    wy_trig, n_objs, objs, bus2, mode3_end, lcd_first, lcd_line, m3, pil,
+    lcd_x, fetch_state, cur_tile, tile_addr, data_addr, tile_data, bg_fifo,
+    bg_size, oam_fifo, wx_trig, window_tile_x, win_fetching, insert_bg,
+    in_obj, obj_phase, obj_tile, obj_flags, obj_data, joyp_delay, joyp_switch,
+    dma_dest, dma_src, dma_acc, window_line, prev_cycles, cycles,
+    frame_buffer, screen, presented, keys, apu, sgb
+});
+
+pack_struct!(Apu {
+    enabled, prev_cycles, odd, lf_div, divider, skip_div, samples, active,
+    square, wave, noise, sweep_countdown, sweep_calc_countdown,
+    sweep_calc_reload, sweep_addend, sweep_shadow, sweep_completed_addend,
+    unshifted_sweep, sweep_instant_done, restart_hold, noise_counting,
+    noise_background_counting, noise_started_dac_off, sample_rate,
+    sample_cycles, sum, sum_count, highpass, highpass_rate
+});
+
+pack_struct!(Sgb {
+    on, show, cmd, bits, ready_pulse, ready_write, ready_stop, players,
+    player, attr, ram_pal, pal, mask, xfer, dest, shade, frozen
+});
+
+pack_struct!(Envelope {
+    locked, clock, should_lock
+});
+
+pack_struct!(Square {
+    pulse_length, length_enabled, volume, volume_countdown, env, sample_index,
+    surpressed, frequency, countdown, just_reloaded
+});
+
+pack_struct!(Wave {
+    enable, pulse_length, length_enabled, shift, frequency, countdown, index,
+    byte, just_read
+});
+
+pack_struct!(Noise {
+    pulse_length, length_enabled, volume, volume_countdown, env, lfsr, narrow,
+    lfsr_sample, counter, counter_countdown, countdown_reloaded,
+    did_step_counter, alignment, delayed_start
+});
+
+impl Gb {
+    fn to_state(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(STATE_MAGIC);
+        STATE_VERSION.pack(&mut out);
+        self.pack(&mut out);
+        out
+    }
+
+    // Refuses anything that is not a state file this build wrote, and anything
+    // that does not account for exactly as many bytes as one of ours does.  It
+    // cannot tell one game's state from another's -- there is only one game.
+    fn load_state(&mut self, bytes: &[u8]) -> bool {
+        let expected = self.to_state().len();
+        if bytes.len() != expected || &bytes[..8] != STATE_MAGIC {
+            return false;
+        }
+        let mut version = 0u32;
+        let mut input = &bytes[8..];
+        version.unpack(&mut input);
+        if version != STATE_VERSION {
+            return false;
+        }
+        self.unpack(&mut input);
+        input.is_empty()
+    }
+}
+
+// -----------------------------------------------------------------------------
 // The window.  Everything from here to the audio banner is the player's side of
 // the emulator -- keyboard, sound device, save states, the overlay -- and none
 // of it is emulation.
@@ -2493,6 +2681,8 @@ struct App {
     pixels: Option<Pixels<'static>>,
     audio: Option<Audio>,
     sav: File,
+    // Where the ROM is, so that save states can sit beside it like the .sav does.
+    rom_path: std::path::PathBuf,
     // The composed 160x144 picture: the game, plus anything the overlay put on
     // top of it, in the RGBA bytes the surface wants.
     frame: Vec<u8>,
@@ -2722,12 +2912,35 @@ impl App {
 impl App {
     // --- the things the keys do ------------------------------------------
 
+    fn state_path(&self, slot: usize) -> std::path::PathBuf {
+        self.rom_path.with_extension(format!("state{}", slot + 1))
+    }
+
+    // Kept in memory *and* written beside the ROM.  The copy in memory is what
+    // makes loading instant; the file is what makes a state outlive the window.
     fn save_state(&mut self, slot: usize) {
         self.slots[slot] = Some(Box::new(self.gb.clone()));
-        self.say(format!("SAVED STATE {}", slot + 1));
+        let path = self.state_path(slot);
+        match fs::write(&path, self.gb.to_state()) {
+            Ok(()) => self.say(format!("SAVED STATE {}", slot + 1)),
+            Err(_) => self.say(format!("STATE {} WOULD NOT WRITE", slot + 1)),
+        }
     }
 
     fn load_state(&mut self, slot: usize) {
+        // Nothing in memory means either an empty slot or a state written by an
+        // earlier run, so the file is worth a look before giving up.
+        if self.slots[slot].is_none()
+            && let Ok(bytes) = fs::read(self.state_path(slot))
+        {
+            let mut gb = self.gb.clone();
+            if gb.load_state(&bytes) {
+                self.slots[slot] = Some(Box::new(gb));
+            } else {
+                self.say(format!("STATE {} IS NOT ONE OF OURS", slot + 1));
+                return;
+            }
+        }
         match &self.slots[slot] {
             Some(state) => {
                 self.gb.clone_from(state);
@@ -3189,7 +3402,8 @@ fn main() {
     // is rom.gb in the working directory, which is how this has always started.
     let path = std::env::args().nth(1).unwrap_or_else(|| "rom.gb".into());
     let rom = fs::read(&path).unwrap_or_else(|e| panic!("could not read {path}: {e}"));
-    let sav_path = std::path::Path::new(&path).with_extension("sav");
+    let rom_path = std::path::PathBuf::from(&path);
+    let sav_path = rom_path.with_extension("sav");
 
     // The cartridge's battery-backed RAM.  A file that does not exist yet, or is
     // the wrong length, is padded with zeros -- Blue's own checksum then fails
@@ -3218,6 +3432,7 @@ fn main() {
         pixels: None,
         audio,
         sav,
+        rom_path,
         frame: vec![0; 160 * 144 * 4],
         alt: false,
         ctrl: false,
