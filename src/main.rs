@@ -7,10 +7,12 @@
 // your head.
 //
 // It is also, as far as anything has been able to measure, exact.  Every
-// instruction, every register, every pixel and every audio event is identical
-// to SameBoy -- the most accurate Game Boy emulator there is -- across a
-// 9500-frame scripted playthrough, a 317,695-frame tool-assisted speedrun that
-// finishes the game, and a Super Game Boy run that checks the colours.  When
+// instruction, every register and every pixel is identical to SameBoy -- the
+// most accurate Game Boy emulator there is -- across a 9500-frame scripted
+// playthrough, a 317,695-frame tool-assisted speedrun that finishes the game,
+// and a Super Game Boy run that checks the colours; and every audio event is
+// identical across the first of those three, which is the only one that
+// measures sound at all (`plan.md` 7.1).  When
 // this file disagrees with the hardware documentation you have read, it is
 // usually because the documentation is simplified.  The comments try to say
 // which is which.
@@ -56,12 +58,14 @@
 //
 //   constants               dot numbers, palettes, register addresses
 //   struct Gb               the entire machine state, one flat struct
-//   Gb::new                 power-on state, taken from a real boot ROM's exit
+//   Gb::new                 where the machine starts, near a boot ROM's exit
 //   memory                  mem8 is the bus: every read and write goes through it
-//   the CPU                 fetch/decode/execute, one giant match on the opcode
+//   CPU odds and ends       flags, the stack, the condition codes
 //   the PPU                 the tile fetcher, the pixel FIFOs, the dot loop
+//   the CPU                 fetch/decode/execute, one giant match on the opcode
 //   Super Game Boy          the packet receiver and the colouriser
-//   window and input        winit and pixels; the only part not verified
+//   save states             one field list, read and written by one macro
+//   window and input        winit and pixels; the only part no tape measures
 //   audio                   the four sound channels, at the bottom
 //
 // If you are reading this to learn how a Game Boy works, read in this order:
@@ -146,10 +150,12 @@ const MODE3_START: u16 = 91;
 //
 // Measured, not derived.  With the lock starting at MODE3_DOT the Super Game
 // Boy tape leaves twelve bytes of a tile clear in the wrong state; one dot
-// earlier closes all twelve.  The reading that fits is that a write commits on
-// the dot the processor's write cycle *began*, and by the time `mem8` tests the
-// lock, `tick()` has already moved the dot on -- but the tape is what settles
-// it, not the reasoning.
+// earlier closes all twelve.  There is no derivation to offer: the video arm of
+// `mem8` is the one arm that does *not* pull the video chip forward before
+// testing the lock, so `vram_locked` reads `ppu_dot` as the last catch-up left
+// it -- the end of the previous instruction -- which is eight to twelve cycles
+// behind the write it is deciding about, by an amount that depends on the
+// opcode.  This constant absorbs that lag.  It was fitted, not derived.
 //
 // Honest about its own precision: the tape cannot tell this apart from
 // MODE3_DOT - 2 or - 3, because no write in it lands in the dots between.  The
@@ -157,8 +163,8 @@ const MODE3_START: u16 = 91;
 const VRAM_LOCK_DOT: u16 = MODE3_DOT - 1;
 // Where the dot counter restarts when the LCD is switched back on.  A game that
 // turns the screen off does it to get unrestricted access to video memory, and
-// turning it back on does not resume mid-line -- the chip restarts, seven dots
-// short of a line boundary, so the first LY move lands a full line later.
+// turning it back on does not resume mid-line -- the chip restarts seven dots
+// *into* a line, past LY_DOT, so the first LY move lands a full line later.
 const LCD_START_DOT: u16 = 7;
 
 // The four shades, as actual colours, twice: background first then sprites.
@@ -166,10 +172,16 @@ const LCD_START_DOT: u16 = 7;
 // A Game Boy pixel is two bits, and those two bits mean "shade 0..3", not a
 // colour.  What the shades *look like* is the screen's business, so every
 // emulator picks.  These are the colours a Game Boy Color's boot ROM installs
-// when it recognises Pokemon Blue by the hash of its title -- white, orange,
-// red, black for the background and white, blue, dark blue, black for sprites.
-// That is why Blue looks like this rather than green-grey, and it is the same
-// choice SameBoy makes, which is what lets the two be compared pixel for pixel.
+// when it recognises Pokemon Blue by the hash of its title -- white, light
+// blue, blue, black for the background and white, salmon, dark red, black for
+// sprites, which is palette 28 and palette 4 of `BootROMs/cgb_boot.asm`.  That
+// is why Blue looks like this rather than green-grey.
+//
+// No comparison in this repository can see any of it.  Both sides reduce a
+// pixel to one of four shade indices before hashing it (`plan.md` 7.1), and the
+// two halves below reduce to the same four by construction.  This is the look,
+// not part of the claim; the SGB tape is the only thing here that checks a
+// colour, and it checks the colours the *game* sends, not these.
 //
 // Packed 0xAABBGGRR: alpha, blue, green, red, little-endian, which is the byte
 // order the window wants.  Note red is in the *low* byte -- getting this
@@ -209,9 +221,12 @@ const A: usize = 7;
 // register doubles as a serial port to the console; see `sgb_write`.
 const JOYP: usize = 256;
 // 0xFF03/0xFF04.  A free-running sixteen-bit counter, incremented once per
-// T-cycle, that cannot be stopped and cannot be set -- writing it zeroes it.
-// The game only sees the top byte at 0xFF04; the low byte lives at 0xFF03,
-// which the hardware does not expose.  Blue uses it as its only source of
+// T-cycle, that cannot be stopped.  On hardware a write to 0xFF04 zeroes the
+// whole thing; here there is no handler for it, so a write lands in the high
+// byte like any other register -- Blue's only `ldh [rDIV], a` is in the link
+// cable handler it never reaches (`home/serial.asm`).  The game only sees the
+// top byte at 0xFF04; the low byte lives at 0xFF03, which the hardware does not
+// expose and which a write here would reach, for the same reason.  Blue uses it as its only source of
 // randomness, which is why a tool-assisted speedrun has to control the exact
 // cycle it presses a button on.
 const DIV16: usize = 259;
@@ -228,7 +243,9 @@ const LCDC: usize = 320;
 // to the dot.
 const SCY: usize = 322;
 const SCX: usize = 323;
-// 0xFF44.  The line being drawn, 0..=153.  Read-only, and polled constantly.
+// 0xFF44.  The line being drawn, 0..=153.  Read-only on hardware -- SameBoy
+// drops writes to it and this does not, which Blue cannot tell, because it only
+// ever reads it.  Polled constantly.
 const LY: usize = 324;
 // 0xFF47.  The background palette: four two-bit fields saying which shade each
 // of the four pixel values means.  OBP0 and OBP1, the two sprite palettes,
@@ -321,8 +338,10 @@ struct Gb {
     // whole video chip runs on.
     ppu_dot: u16,
     // The line the chip is on, 0..=153 -- which is not always what the game
-    // reads from LY.  Line 153 reports its own number for four dots and then
-    // reads as line 0 for the rest of it, a quirk real games do notice.
+    // reads from LY.  Line 153 reports its own number for a few dots and then
+    // reads as line 0 for the rest of it, a quirk real games do notice.  How
+    // few depends on the model: four dots on a DMG and eight on an AGB, both
+    // measured -- see the clear in `ppu_run`.
     line: u8,
     // "The window is allowed to appear this frame."  Set when the current line
     // equals WY, and then held for the rest of the frame even if the game moves
@@ -335,9 +354,10 @@ struct Gb {
     // drawing reaches it, which is what makes mode 3 variable-length.
     n_objs: u8,
     objs: [[u8; 3]; 10],
-    // The Y and X bytes the sprite scan last pulled off the bus.  Kept because
-    // the scan is two dots per sprite and reads them one dot apart, so a write
-    // landing between the two is visible.
+    // The Y and X bytes the sprite scan last pulled off the bus.  Both are read
+    // on the same dot; what this is for is the dot the scan *cannot* read on,
+    // because a DMA has the bus.  The scan does not wait for it -- it goes on
+    // matching every remaining object against the last pair it managed to get.
     bus2: [u8; 2],
     // The dot mode 3 finished on, once it has.  Zero means "still drawing".
     mode3_end: u16,
@@ -408,7 +428,10 @@ struct Gb {
     // during that window both halves are wired at once -- though the register
     // still reads back the selection that was just written.  Gen 1 reads FF00
     // six to ten times in a row for exactly this reason.  A CGB switches at
-    // once, so the movie's AGB run never sees it.
+    // once, so the movie's AGB run never sees it -- and neither does the
+    // shipping player, which is an SGB: an SGB has no key matrix to rewire, and
+    // the guard in `mem8` gates out both models, as SameBoy's does.  See
+    // `plan.md` 8.5.
     joyp_delay: u8,
     joyp_switch: u8,
     // OAM DMA copies one byte per machine cycle rather than all 160 at once, so
@@ -451,14 +474,19 @@ struct Gb {
 // ---------------------------------------------------------------------------
 
 impl Gb {
-    // The state a real Game Boy is in the instant the boot ROM hands control to
-    // the cartridge.  This emulator has no boot ROM -- it starts at 0x0100 with
-    // the machine already set up, which is exactly where the boot ROM jumps.
+    // Close enough to the state a real Game Boy is in when the boot ROM hands
+    // control to the cartridge for Blue to start from.  This emulator has no
+    // boot ROM -- it starts at 0x0100 with the machine already set up, which is
+    // exactly where the boot ROM jumps.
     //
     // Two values here are load-bearing.  `pc: 256` is 0x0100, the cartridge
     // entry point.  `sp: 65534` is 0xFFFE, the top of the fast scratch memory,
-    // where the boot ROM leaves the stack.  The rest is zero because the
-    // verification harness overwrites it from a real machine's state anyway.
+    // where the boot ROM leaves the stack.  Everything else is zero, and a real
+    // boot ROM does not leave it that way -- AF is 0x01B0, LCDC is 0x91, the
+    // Nintendo logo is sitting in video memory.  It does not matter: Blue's
+    // `init.asm` writes every register it reads, and every tape here replaces
+    // the whole machine with a handoff taken out of SameBoy at this exact
+    // instruction, so nothing measured ever runs from these values.
     // The cartridge comes in behind an `Into` so that a reset can hand back
     // the `Arc` it already has rather than copying a megabyte twice to build an
     // identical one.
