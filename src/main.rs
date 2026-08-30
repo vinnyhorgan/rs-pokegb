@@ -3108,7 +3108,13 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(attrs).unwrap());
         let size = window.inner_size();
         let surface = SurfaceTexture::new(size.width, size.height, window.clone());
-        self.pixels = Some(Pixels::new(160, 144, surface).unwrap());
+        // The one unwrap left in the window layer that a player can hit: there
+        // is no GPU this can run on, and nothing sensible to do about it.
+        let pixels = Pixels::new(160, 144, surface).unwrap_or_else(|e| {
+            eprintln!("rs-pokegb: could not get a drawing surface: {e}");
+            std::process::exit(1);
+        });
+        self.pixels = Some(pixels);
         self.window = Some(window);
     }
 
@@ -3121,7 +3127,13 @@ impl ApplicationHandler for App {
                 // Minimising sends Resized(0, 0) on some platforms, which is not
                 // a size a surface can take.
                 if let (Some(pixels), 1.., 1..) = (&mut self.pixels, size.width, size.height) {
-                    pixels.resize_surface(size.width, size.height).unwrap();
+                    // Not fatal.  A surface that cannot be resized is a bad
+                    // frame, and taking the whole emulator down over one -- in
+                    // the middle of a game, with a save state the player has not
+                    // taken -- is the wrong trade.
+                    if let Err(e) = pixels.resize_surface(size.width, size.height) {
+                        eprintln!("resize: {e}");
+                    }
                 }
             }
 
