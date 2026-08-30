@@ -3469,13 +3469,21 @@ impl App {
         if self.gb.sram_dirty {
             self.gb.sram_dirty = false;
             if self.saved != self.gb.extram {
-                self.saved.copy_from_slice(&self.gb.extram);
                 let ok = self.sav.rewind().is_ok()
                     && self.sav.write_all(&self.gb.extram).is_ok()
                     && self.sav.set_len(32768).is_ok();
-                // The player has to be told.  A battery save that silently did
-                // not happen is the worst thing this program could do to someone.
-                if !ok {
+                // `saved` is what is known to be on disk, so it may only be
+                // moved forward by a write that worked.  Recording it first
+                // meant a single failure -- a full disk, a mount that went
+                // away -- was permanent: the comparison above never fired
+                // again, nothing was ever retried, and the player was told
+                // once and then left with a file frozen at that moment.
+                if ok {
+                    self.saved.copy_from_slice(&self.gb.extram);
+                } else {
+                    // The player has to be told.  A battery save that silently
+                    // did not happen is the worst thing this program could do
+                    // to someone.
                     self.say("SAVE FAILED");
                     eprintln!("could not write {}", self.sav_path.display());
                 }
