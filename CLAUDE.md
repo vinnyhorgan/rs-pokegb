@@ -41,9 +41,9 @@ verify/quick.sh                                     DMG, rs side only     ~20 s
 verify/sgb.sh --rs-only                             SGB colour, rs side   ~20 s
 verify/sgb.sh ~/blue/SameBoy                        SGB colour, both      ~50 s
 verify/run.sh ~/blue/SameBoy                        DMG, everything       ~60 s
-verify/tas/deep.sh --rs-only 42000                  AGB, 13 cols + lockstep  ~70 s
-verify/tas/deep.sh --rs-only                        AGB, whole movie      ~9 min
-verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   ~16 min
+verify/tas/deep.sh --rs-only 42000                  AGB, 13 cols + lockstep  ~50 s
+verify/tas/deep.sh --rs-only                        AGB, whole movie   ~6.5 min
+verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   ~13 min
 verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin  ~25 min
 ```
 

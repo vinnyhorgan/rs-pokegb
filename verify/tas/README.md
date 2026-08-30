@@ -220,8 +220,8 @@ side by side over the whole movie with the full thirteen-column frame hash of
 `verify/compare_exec.py` underneath it:
 
 ```
-verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   # ~16 min
-verify/tas/deep.sh --rs-only 42000                                  # ~70 s
+verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   # ~13 min
+verify/tas/deep.sh --rs-only 42000                                  # ~50 s
 ```
 
 `--rs-only` reuses the hash SameBoy already produced, which is the loop to
