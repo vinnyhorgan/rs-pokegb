@@ -2750,6 +2750,13 @@ struct App {
     // volume that comes back at whatever it was three days ago is a worse
     // default than one that comes back at full.
     volume: i32,
+    // Which palettes C is currently showing.  This lives here and not in the
+    // machine because it is a preference of the person watching, not a fact
+    // about the Game Boy: `sgb.show` is where the renderer reads it, but
+    // `sgb.show` is cloned by every rewind snapshot and packed into every state
+    // file, so left to itself it silently reverts to whatever it was when the
+    // snapshot was taken.  `reattach` puts this back over it.
+    colour: bool,
     paused: bool,
 
     slots: [Option<Box<Gb>>; 4],
@@ -3037,7 +3044,7 @@ impl App {
         match &self.slots[slot] {
             Some(state) => {
                 self.gb.clone_from(state);
-                self.retune();
+                self.reattach();
                 // The state carries its own cartridge RAM, so the file on disk
                 // is now out of date with the machine.  Say so and it is written
                 // back at the end of this frame.
@@ -3049,10 +3056,13 @@ impl App {
         }
     }
 
-    // Whatever built or replaced the machine, the sound card did not change.
-    // A state file carries the sample rate of the machine that wrote it, and a
-    // brand new `Gb` carries none at all, so this is called after both.
-    fn retune(&mut self) {
+    // Everything about the machine that does not belong to the machine, put
+    // back after something replaced it wholesale -- a reset, a state load, a
+    // rewind.  The sound card did not change when the machine did, and neither
+    // did the person watching: a state file carries the sample rate and the
+    // colour mode of the machine that wrote it, a rewind snapshot carries the
+    // ones from twenty seconds ago, and a brand new `Gb` carries neither.
+    fn reattach(&mut self) {
         apu_tune(&mut self.gb.apu, self.audio.as_ref().map_or(0, |a| a.rate));
         // With no sound device nothing drains `apu.out`, and a state file
         // written on a machine that had one carries its sample rate: the APU
@@ -3061,13 +3071,14 @@ impl App {
         // Handing it a rate of zero is what stops it rendering at all, so the
         // `None` case has to be said out loud rather than skipped.
         self.gb.apu.out.clear();
+        self.gb.sgb.show = self.colour;
     }
 
     fn reset(&mut self) {
         let extram = std::mem::take(&mut self.gb.extram);
         self.gb = Gb::new(self.rom.to_vec(), extram);
         self.gb.sgb.on = true;
-        self.retune();
+        self.reattach();
         self.rewind.clear();
         self.say("RESET");
     }
@@ -3233,8 +3244,9 @@ impl ApplicationHandler for App {
                         // switch is nothing but which of the two gets drawn.
                         KeyCode::KeyC => {
                             if tap {
-                                self.gb.sgb.show = !self.gb.sgb.show;
-                                let m = if self.gb.sgb.show { "SUPER GAME BOY" } else { "GAME BOY COLOR" };
+                                self.colour = !self.colour;
+                                self.gb.sgb.show = self.colour;
+                                let m = if self.colour { "SUPER GAME BOY" } else { "GAME BOY COLOR" };
                                 self.say(m);
                             }
                             return;
@@ -3424,6 +3436,9 @@ impl App {
                 // disk may now be ahead of the machine.
                 self.gb.sram_dirty = true;
             }
+            // The snapshot came out of the machine, so it carries the machine's
+            // copy of the things that are not the machine's to keep.
+            self.reattach();
         }
 
         // `phase` counts *frames of the game*: turbo is an input to the machine
@@ -3694,6 +3709,7 @@ fn main() {
         fast: false,
         rewinding: false,
         volume: VOLUME_STEPS,
+        colour: true,
         paused: false,
         slots: [const { None }; 4],
         rewind: VecDeque::with_capacity(REWIND_STATES),
