@@ -787,9 +787,11 @@ registers, no link cable. Blue reaches none of it, and adding any of it to chase
 a test ROM is out of scope. The single exception is §3.2(b), and only if §3.2(a)
 demonstrably cannot close the gap.
 
-Five more divergences from SameBoy are real in the source and unreachable in the
-game. Each was checked in `pokered`, which is the authority on what Blue
-executes; none is worth code, and none should be "found" again:
+Rather more divergences from SameBoy are real in the source and unreachable in
+the game. Each was checked in `pokered`, which is the authority on what Blue
+executes; none is worth code, and none should be "found" again. The first five
+were known; the rest came out of a full line-by-line audit in August 2026 and are
+written down here so the next audit does not have to find them a second time:
 
 | divergence | why Blue cannot see it |
 |---|---|
@@ -798,6 +800,20 @@ executes; none is worth code, and none should be "found" again:
 | `0x08` (`LD (a16),SP`) and `0xE8` (`ADD SP,e8`) are NOPs | neither mnemonic appears anywhere in the disassembly |
 | `HALT` with `IME=0` would never wake | the game's one `halt` is `DelayFrame` (`home/vblank.asm`), which waits on v-blank with interrupts enabled |
 | the MBC RAM-enable register is ignored | SRAM is simply always enabled; the `S` column is identical over both tapes, 9500 and 314721 frames |
+| the eleven illegal opcodes are NOPs, and `STOP` does not eat its second byte | none of `D3 DB DD E3 E4 EB EC ED F4 FC FD` and no `stop` appears in the disassembly. On hardware they lock the CPU up; the `_ => {}` arm they share with `RST` has provably never executed, since a single one would have desynced the next instruction's lockstep record |
+| the stack writes of `PUSH`, `CALL` and unconditional `RET` land one machine cycle either side of SameBoy's | the totals and the byte order are right, so nothing at an instruction boundary can see it. It would matter only for a stack inside VRAM straddling a mode-3 edge, and Blue's stack is `wStack`, in work RAM |
+| a `PUSH` whose low byte lands on `FF0F` cannot cancel an interrupt dispatch | same reason: the stack is in work RAM |
+| OAM has no bus lock, and a DMA does not stall the CPU's view of it | Blue's sprites live in `wOAMBuffer` and reach OAM only by DMA; `vOAM` appears nowhere in the disassembly |
+| a DMA does not pause while the CPU is halted, and a source byte of `FE`/`FF` reads the wrong thing | Blue's DMA routine burns its 160 cycles in a `dec a / jr nz` loop in HRAM and always writes `$C3` |
+| VRAM *reads* are blocked on the same dot as writes; SameBoy unblocks reads four dots earlier on a DMG | Blue reads VRAM only in v-blank |
+| STAT reads return the mode bits and nothing else — no LYC flag, no enable bits, no always-set bit 7 | the game's one `ldh a, [rSTAT]` is followed by `and $3` (`engine/battle/animations.asm`) |
+| writing `FF04` sets DIV's high byte instead of zeroing the counter, and `FF44` is writable | the only `ldh [rDIV], a` is in the link-cable handler, and `rLY` is only ever read |
+| the three DMG-only window-activation cases (`WX == pil + 6`, the `WX == 0` mode-3 stretch, the `WX == 166` tail) | Blue writes `rWX` as 0 with the LCD off, as 7, and stepping down by 8 in the credits — never 166, and never 0 with an armed window |
+| five CGB/AGB PPU glitches (`cgb_wx_glitch`, `line_has_fractional_scrolling`, `wy_just_checked`, `object_fetch_aborted`, `tile_sel_glitch`) | measured: the whole 317,695-frame AGB movie is in lockstep without them |
+| the wave channel's "enabled but not playing" read glitch, and the wave-RAM corruption a DMG retrigger causes | `SB_HITS` counts both at 0 over `walk.txt` |
+| the NRx4 duty step-back on a non-trigger write, and `nr10_write_glitch` | the outer test of the first fires 3 times on `walk.txt` and its inner arm 0; the second is 0. This is the closest call in the APU, and the reason `SB_HITS` exists |
+| 8×16 sprites would draw the top half of every object twice | `LCDC_OBJ_16` is defined in `hardware.inc` and referenced by nothing |
+| `NR42`'s DAC-off path masks the noise counter where SameBoy, at that one site alone, does not | observable only through `NR43 >> 4 == 14`, which Blue never writes. SameBoy masks at every other increment, so this is very likely a slip in the reference rather than hardware |
 
 The same goes for the write-conflict timings, the AGB `fetcher_y` cache and
 `LCD_START_DOT`: they are modelled one way here and another in SameBoy in
