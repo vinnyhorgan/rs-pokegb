@@ -3068,29 +3068,32 @@ impl App {
     fn draw_overlay(&mut self, buf: &mut [u8]) {
         if self.paused {
             Self::draw_pause(buf);
-            return;
-        }
-        // A corner marker while a speed key is held, so it is never a mystery
-        // why the game is behaving strangely.
-        let mark = if self.rewinding {
-            Some("<<")
-        } else if self.fast {
-            Some(">>")
         } else {
-            None
-        };
-        if let Some(m) = mark {
-            let (w, _) = Self::label_size(m);
-            Self::label(buf, 160 - MARGIN - w, MARGIN, m, KEYCAP);
+            // A corner marker while a speed key is held, so it is never a
+            // mystery why the game is behaving strangely.
+            let mark = if self.rewinding {
+                Some("<<")
+            } else if self.fast {
+                Some(">>")
+            } else {
+                None
+            };
+            if let Some(m) = mark {
+                let (w, _) = Self::label_size(m);
+                Self::label(buf, 160 - MARGIN - w, MARGIN, m, KEYCAP);
+            }
         }
         // Top left, not bottom left.  The bottom third of a Game Boy screen is
         // where Blue puts its dialogue box, and that is the one thing on screen
         // being actively read; the top is scenery.  Messages are kept short
         // enough that the widest of them cannot reach the speed marker.
+        //
+        // Drawn last and over everything, the pause screen included.  Half the
+        // keys that produce one work while paused -- save state, load state,
+        // volume, colour, reset -- and every one of them used to be answered
+        // with nothing at all, which reads as the key not working.
         if self.toast_left > 0 {
-            let toast = std::mem::take(&mut self.toast);
-            Self::label(buf, MARGIN, MARGIN, &toast, INK);
-            self.toast = toast;
+            Self::label(buf, MARGIN, MARGIN, &self.toast, INK);
         }
     }
 }
