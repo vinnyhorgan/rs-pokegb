@@ -459,7 +459,10 @@ impl Gb {
     // entry point.  `sp: 65534` is 0xFFFE, the top of the fast scratch memory,
     // where the boot ROM leaves the stack.  The rest is zero because the
     // verification harness overwrites it from a real machine's state anyway.
-    fn new(rom: Vec<u8>, extram: Vec<u8>) -> Gb {
+    // The cartridge comes in behind an `Into` so that a reset can hand back
+    // the `Arc` it already has rather than copying a megabyte twice to build an
+    // identical one.
+    fn new(rom: impl Into<Arc<[u8]>>, extram: Vec<u8>) -> Gb {
         let rom: Arc<[u8]> = rom.into();
         Gb {
             rom,
@@ -3076,8 +3079,12 @@ impl App {
 
     fn reset(&mut self) {
         let extram = std::mem::take(&mut self.gb.extram);
-        self.gb = Gb::new(self.rom.to_vec(), extram);
+        self.gb = Gb::new(self.rom.clone(), extram);
         self.gb.sgb.on = true;
+        // `Gb::new` starts a machine that has not touched its cartridge RAM, so
+        // a write the game had made but that had not yet reached the disk would
+        // have been forgotten here.  Ask for one comparison; it costs a memcmp.
+        self.gb.sram_dirty = true;
         self.reattach();
         self.rewind.clear();
         self.say("RESET");
