@@ -85,7 +85,7 @@ events). `verify/README.md` has both in full.
 firmware from a SameBoy handoff -- the whole game, eight badges, Hall of Fame:
 
 ```
-game state   317509 frames, 0 mismatches, same final cycle as the movie header
+game state   frames 198 to 317694, 0 mismatches, same final cycle as the header
 
 screen, vram, oam, video regs, work RAM, APU regs, HRAM, IO, LY/STAT,
 IE, CPU, SRAM, MBC               314721/314721 frames identical, all thirteen

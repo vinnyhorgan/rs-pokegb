@@ -180,12 +180,13 @@ are wrong and then it heals -- but it is no longer a reason to start late.
 From there rs-pokegb replays **the whole movie**:
 
 ```
-317509 frames compared | 0 mismatches | first=198 last=317694
-317694 t=11133349926 map=118 y=2 x=4 party=1 dex=5 badges=8 money=85502
+rs-pokegb: follows gambatte from frame 198 to 317694
+317694 t=11133349926 div=e054 map=118 y=2 x=4 party=1 dex=5 badges=8 money=85502 battle=0 press=01 held=01
 ```
 
 Same final cycle count as Gambatte, which is the header's `CycleCount`; 8 badges,
-Hall of Fame. About 7 minutes.
+Hall of Fame. The rs-pokegb leg is about six minutes of the twenty-five the
+whole script takes -- Gambatte and SameBoy each cost about ten.
 
 ## Two tapes
 

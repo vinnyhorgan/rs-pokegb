@@ -265,8 +265,8 @@ CGB LCD-enable transient the game's first `DisableLCD` measures. Two routes:
 - **(a) Snapshot at `$100`** with the state from §3.1 complete enough that the
   transient is carried rather than recomputed. **Done.** Once the snapshot
   carried the APU's internals, the cartridge banks and the panel, the `$100`
-  handoff replays the whole movie: 317509 frames compared against gambatte,
-  0 mismatches, first=198 last=317694, and every column of the deep comparison
+  handoff replays the whole movie: it follows gambatte from frame 198 to
+  317694 with no mismatch, and every column of the deep comparison is
   identical to what the `$2024` handoff gave. `replay.sh` uses it now.
 - **(b) Teach rs-pokegb to run the AGB boot ROM.** The only route to frame 0,
   and it drags in CGB-mode behaviour rs-pokegb deliberately does not have.
