@@ -1249,6 +1249,10 @@ impl Gb {
         }
     }
 
+    // One dot's worth of panel: take a pixel off the background queue, take one
+    // off the object queue, decide which of them wins, run it through a palette
+    // and put it on the screen.  Called once per dot of mode 3; it can also
+    // decline to do anything, which is how mode 3 stretches.
     fn render_pixel(&mut self) {
         let lcdc = self.io[LCDC];
         // Nothing moves at all while an object at x = 0 is still pending.
@@ -1256,6 +1260,8 @@ impl Gb {
             && self.objs[self.n_objs as usize - 1][1] == 0 {
             return;
         }
+        // An empty background queue stalls the panel too -- the fetcher gets the
+        // dot instead.
         if self.bg_size == 0 {
             return;
         }
@@ -1268,6 +1274,8 @@ impl Gb {
             self.bg_size -= 1;
             p
         };
+        // The object queue is four bits per pixel: two of colour, one of palette
+        // and one of "background wins over me".
         let it = (self.oam_fifo >> 28) as u8;
         self.oam_fifo <<= 4;
         let mut draw_obj = false;
@@ -1298,6 +1306,9 @@ impl Gb {
             return;
         }
 
+        // LCDC bit 0 blanks the background entirely (Blue uses this for menus
+        // and transitions), and an object marked low-priority loses to any
+        // background pixel that is not colour 0.
         let mut colour = if lcdc & 1 != 0 { bg } else { 0 };
         if colour != 0 && bg_prio {
             draw_obj = false;
@@ -1331,6 +1342,7 @@ impl Gb {
         self.lcd_x += 1;
     }
 
+    // Mode 3 begins: reset both queues and the fetcher and start drawing.
     fn m3_start(&mut self) {
         // -16 as a u8: the fetcher starts two tiles before the first pixel.
         // m3_end leaves it here already, but a line the LCD was switched off
@@ -1400,10 +1412,16 @@ impl Gb {
     // The two hottest instruments -- one line and one pixel of output per dot --
     // are read once and remembered.  A std::env::var per pixel costs more than
     // the emulator does.
+    // Instruments are switched on by environment variable and asked about on
+    // very hot paths, so the answer is looked up once and cached.
     fn traced(k: &str, cell: &std::sync::OnceLock<bool>) -> bool {
         *cell.get_or_init(|| std::env::var(k).is_ok())
     }
 
+    // One dot of mode 3, and the busiest function in the file.  In order: if an
+    // object fetch has the bus, it gets the dot; otherwise check whether the
+    // window starts here, check whether an object starts here, and only if
+    // neither does draw a pixel and advance the fetcher.
     fn m3_dot(&mut self) {
         if self.obj_phase != 0 {
             self.obj_dot();
@@ -1437,6 +1455,9 @@ impl Gb {
             && !self.win_fetching && self.fetch_state == 0 && self.bg_size == 8 {
             self.insert_bg = true;
         }
+        // `objs` was filled during mode 2 and is sorted so the next one to draw
+        // is on the end.  Anything the panel has already passed is dropped --
+        // objects can share an X, and only the first of them is drawn.
         let xm = self.x_match();
         while self.n_objs != 0 && self.objs[self.n_objs as usize - 1][1] < xm {
             self.n_objs -= 1;
@@ -1453,6 +1474,8 @@ impl Gb {
         self.fetch_step();
     }
 
+    // Mode 3 is over -- h-blank starts.  Anything the panel did not reach is
+    // filled in, and the window is disarmed for the line.
     fn m3_end(&mut self) {
         self.m3 = false;
         self.pil = 240;
@@ -1467,12 +1490,19 @@ impl Gb {
             }
             self.lcd_x += 1;
         }
+        // The window's own line counter restarts each frame.  255 rather than 0
+        // because the first line the window appears on increments it first.
         if self.line == 143 {
             self.window_line = 255;
         }
         self.wx_trig = false;
     }
 
+    // Catch the PPU (and, first, the APU and the divider) up to `target`, one
+    // dot at a time.  Everything else in the emulator runs ahead in whole
+    // machine cycles and then calls this to settle the picture; the CPU asks for
+    // a target three cycles behind itself whenever it is about to look at, or
+    // disturb, something the PPU owns.
     fn ppu_run(&mut self, target: u16) {
         self.apu_run(target);
         let div = self.div().wrapping_add(target.wrapping_sub(self.prev_cycles));
