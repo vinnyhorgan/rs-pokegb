@@ -6,16 +6,18 @@ the APU is the DMG half of [SameBoy](https://github.com/LIJI32/SameBoy)'s.
 
 The goal is simple: play one game, Pokémon Blue, and do it freaking well.
 
-One file, ~4800 lines, well over a quarter of them comments, no `unsafe`, and
-four dependencies — a window, a blitter, a sound device and a ring buffer. None
-of them is emulation, and neither is the screenshot encoder or the overlay font.
-Of the 4800 lines, 2720 are the machine, 1180 are the sound hardware, and 920
-are the player's side of it: keyboard, save states, rewind, volume, the pause
+One file, ~5200 lines, a third of them comments, no `unsafe`, and four
+dependencies — a window, a blitter, a sound device and a ring buffer. None of
+them is emulation, and neither is the screenshot encoder or the overlay font.
+Of those lines, 2860 are the machine, 1250 are the sound hardware, and 1080 are
+the player's side of it: keyboard, save states, rewind, volume, the pause
 screen.
 
 Not a general-purpose Game Boy emulator. There is no timer, no serial port, no
-STAT interrupt, no CGB, no MBC beyond the two bank registers Blue writes, no
-8×16 sprites, no `stop` — Blue reaches none of it. What Blue *does* reach is all
+STAT interrupt, no CGB games, no MBC beyond the two bank registers Blue writes,
+no 8×16 sprites, no `stop` — Blue reaches none of it. (It *can* be a Game Boy
+Advance running Blue, because the TAS below is: that is a handful of
+`self.agb` branches, not a second machine.) What Blue *does* reach is all
 here, link cable aside, down to the DMG's audio glitches.
 
 ## Colour
