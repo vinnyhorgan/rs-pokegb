@@ -961,8 +961,8 @@ fn main() {
         // holds, restored into a machine that has since run on -- so a field
         // left off a pack list shows up as a divergence rather than as a value
         // that happened to be right.
-        if !gb.load_state(&bytes) {
-            eprintln!("state test: the state file was rejected");
+        if let Err(why) = gb.load_state(&bytes) {
+            eprintln!("state test: the state file was rejected: it {why}");
             std::process::exit(1);
         }
         let by_file = run(&mut gb, 240);

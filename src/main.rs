@@ -2606,22 +2606,28 @@ impl Gb {
         out
     }
 
-    // Refuses anything that is not a state file this build wrote, and anything
-    // that does not account for exactly as many bytes as one of ours does.  It
-    // cannot tell one game's state from another's -- there is only one game.
-    fn load_state(&mut self, bytes: &[u8]) -> bool {
-        let expected = self.to_state().len();
-        if bytes.len() != expected || &bytes[..8] != STATE_MAGIC {
-            return false;
+    // Refuses anything that is not a state file this build wrote, and says
+    // which of the two it is: a file that was never a state at all, or one from
+    // a build whose `Gb` was a different shape.  The second is the one that
+    // happens in practice -- adding a field to the machine changes the length of
+    // every state file -- and telling the player it is "unreadable" when it is
+    // merely from yesterday's binary sends them looking for a corrupt disk.
+    //
+    // The length check is also what makes `unpack` safe: it runs only once the
+    // file is known to account for exactly as many bytes as one of ours does.
+    // It cannot tell one game's state from another's -- there is only one game.
+    fn load_state(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() < 12 || &bytes[..8] != STATE_MAGIC {
+            return Err("IS NOT A STATE");
         }
         let mut version = 0u32;
         let mut input = &bytes[8..];
         version.unpack(&mut input);
-        if version != STATE_VERSION {
-            return false;
+        if version != STATE_VERSION || bytes.len() != self.to_state().len() {
+            return Err("IS ANOTHER BUILD");
         }
         self.unpack(&mut input);
-        input.is_empty()
+        if input.is_empty() { Ok(()) } else { Err("IS ANOTHER BUILD") }
     }
 }
 
@@ -2996,11 +3002,13 @@ impl App {
             && let Ok(bytes) = fs::read(self.state_path(slot))
         {
             let mut gb = self.gb.clone();
-            if gb.load_state(&bytes) {
-                self.slots[slot] = Some(Box::new(gb));
-            } else {
-                self.say(format!("STATE {} UNREADABLE", slot + 1));
-                return;
+            match gb.load_state(&bytes) {
+                Ok(()) => self.slots[slot] = Some(Box::new(gb)),
+                Err(why) => {
+                    eprintln!("{}: {}", self.state_path(slot).display(), why);
+                    self.say(format!("STATE {} {}", slot + 1, why));
+                    return;
+                }
             }
         }
         match &self.slots[slot] {
@@ -3205,10 +3213,10 @@ impl ApplicationHandler for App {
                         }
                         _ => {}
                     }
-                    // F1 to F4 write a save state, 1 to 4 read one back.  They
-                    // live in memory only and are gone when the window closes --
-                    // the cartridge's own battery save, which Blue writes and
-                    // this emulator keeps in rom.sav, is the one that persists.
+                    // F1 to F4 write a save state, 1 to 4 read one back.  Both
+                    // go through a file beside the ROM, so a state outlives the
+                    // window; the copy kept in memory is only what makes loading
+                    // one instant.
                     let fkeys = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4];
                     let nkeys = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4];
                     if let Some(i) = fkeys.iter().position(|k| *k == code) {
