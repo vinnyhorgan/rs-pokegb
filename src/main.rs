@@ -4886,7 +4886,11 @@ impl Gb {
         }
         self.apu.sum_count += 1;
         self.apu.sample_cycles += self.apu.sample_rate;
-        if self.apu.sample_cycles >= CLOCK {
+        // `while`, not `if`: one subtraction is enough for every sample rate a
+        // sound card has ever reported, but a rate above the Game Boy's own
+        // clock would owe more than one sample per cycle and the accumulator
+        // would climb for ever.
+        while self.apu.sample_cycles >= CLOCK {
             self.apu.sample_cycles -= CLOCK;
             for side in 0..2 {
                 let level = self.apu.sum[side] / self.apu.sum_count as f32 / (15.0 * 8.0 * 8.0);
@@ -4926,7 +4930,22 @@ fn apu_tune(apu: &mut Apu, rate: u32) {
 fn audio_start(apu: &mut Apu) -> Option<Audio> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_output_device()?;
-    let config = device.supported_output_configs().ok()?.find(|c| c.sample_format() == cpal::SampleFormat::F32)?;
+    // A device is free to describe itself with nonsense, and two of the things
+    // it is allowed to say would take the audio thread down with it: no channels
+    // at all, which makes `chunks_mut` panic, and a rate range whose bottom is
+    // above its top, which makes `clamp` panic.  Neither deserves a special
+    // case -- a device that says either is one this cannot use.
+    let Some(config) = device.supported_output_configs().ok()?.find(|c| {
+        c.sample_format() == cpal::SampleFormat::F32
+            && c.channels() >= 1
+            && c.min_sample_rate() <= c.max_sample_rate()
+    }) else {
+        // The silent `None`s above are a machine with no sound card, which is a
+        // fine thing to be.  This one is a sound card that is there and cannot
+        // be talked to, which is worth a word.
+        eprintln!("audio: the output device offers nothing this can play -- running silent");
+        return None;
+    };
     let rate = 48000.clamp(config.min_sample_rate(), config.max_sample_rate());
     let config = config.with_sample_rate(rate);
     let channels = config.channels() as usize;
