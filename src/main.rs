@@ -2681,8 +2681,10 @@ struct App {
     pixels: Option<Pixels<'static>>,
     audio: Option<Audio>,
     sav: File,
-    // Where the ROM is, so that save states can sit beside it like the .sav does.
+    // Where the ROM is, so that save states can sit beside it like the .sav
+    // does, and where the .sav itself went.
     rom_path: std::path::PathBuf,
+    sav_path: std::path::PathBuf,
     // The composed 160x144 picture: the game, plus anything the overlay put on
     // top of it, in the RGBA bytes the surface wants.
     frame: Vec<u8>,
@@ -2900,10 +2902,13 @@ impl App {
             let (w, _) = Self::label_size(m);
             Self::label(buf, 160 - MARGIN - w, MARGIN, m, KEYCAP);
         }
+        // Top left, not bottom left.  The bottom third of a Game Boy screen is
+        // where Blue puts its dialogue box, and that is the one thing on screen
+        // being actively read; the top is scenery.  Messages are kept short
+        // enough that the widest of them cannot reach the speed marker.
         if self.toast_left > 0 {
-            let (_, h) = Self::label_size(&self.toast);
             let toast = std::mem::take(&mut self.toast);
-            Self::label(buf, MARGIN, 144 - MARGIN - h, &toast, INK);
+            Self::label(buf, MARGIN, MARGIN, &toast, INK);
             self.toast = toast;
         }
     }
@@ -2923,7 +2928,7 @@ impl App {
         let path = self.state_path(slot);
         match fs::write(&path, self.gb.to_state()) {
             Ok(()) => self.say(format!("SAVED STATE {}", slot + 1)),
-            Err(_) => self.say(format!("STATE {} WOULD NOT WRITE", slot + 1)),
+            Err(_) => self.say(format!("STATE {} WRITE FAILED", slot + 1)),
         }
     }
 
@@ -2937,7 +2942,7 @@ impl App {
             if gb.load_state(&bytes) {
                 self.slots[slot] = Some(Box::new(gb));
             } else {
-                self.say(format!("STATE {} IS NOT ONE OF OURS", slot + 1));
+                self.say(format!("STATE {} UNREADABLE", slot + 1));
                 return;
             }
         }
@@ -2973,7 +2978,7 @@ impl App {
         };
         match write_png(&name, &self.gb.screen) {
             Ok(()) => self.say(format!("SAVED {name}")),
-            Err(_) => self.say("COULD NOT SAVE SHOT"),
+            Err(_) => self.say("SCREENSHOT FAILED"),
         }
     }
 
@@ -3287,8 +3292,11 @@ impl App {
             let ok = self.sav.rewind().is_ok()
                 && self.sav.write_all(&self.gb.extram).is_ok()
                 && self.sav.set_len(32768).is_ok();
+            // The player has to be told.  A battery save that silently did not
+            // happen is the worst thing this program could do to someone.
             if !ok {
-                eprintln!("could not write rom.sav");
+                self.say("SAVE FAILED");
+                eprintln!("could not write {}", self.sav_path.display());
             }
         }
         due > 0 || self.paused || self.rewinding || self.toast_left > 0
@@ -3433,6 +3441,7 @@ fn main() {
         audio,
         sav,
         rom_path,
+        sav_path,
         frame: vec![0; 160 * 144 * 4],
         alt: false,
         ctrl: false,
