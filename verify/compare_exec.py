@@ -10,7 +10,7 @@ Two modes, matching the two trace streams:
 
   compare_exec.py sb.exec rs.exec                SB_EXEC / PG_EXEC
       One line per instruction:
-          dcycles pc opcode af bc de hl sp ime div
+          dcycles pc opcode af bc de hl sp ime div ly mode
       Reports the first differing line with context either side.
 
 Both streams start where the emulator starts, which is not the same place --
@@ -42,11 +42,17 @@ def load_blocks(fn):
     return out
 
 
+# Twelve fields, matching the `fprintf` in verify/sameboy.patch and the
+# `writeln!` in verify/harness_tail.rs.  This said ten for a while, which is what
+# the stream held before LY and the STAT mode were added to it -- and since the
+# filter drops any line of the wrong width, both sides loaded as empty and the
+# only mode that resolves a bad block to an instruction reported "anchor never
+# reached" however identical the two runs were.
 def load_exec(fn):
     out = []
     for l in open(fn):
         p = l.split()
-        if len(p) == 10:
+        if len(p) == 12:
             out.append(p)
     return out
 
@@ -92,16 +98,16 @@ a, b = a[i0:], b[j0:]
 n = min(len(a), len(b))
 print(f"anchored at {anchor}: SameBoy record {i0}, rs-pokegb record {j0}; "
       f"{n} instructions in common")
-head = "dcyc pc   op af   bc   de   hl   sp   i div"
+head = "dcyc pc   op af   bc   de   hl   sp   i div  ly md"
 for i in range(n):
     # the first record's delta spans the gap before the anchor, which the two
     # sides do not share
     if a[i] != b[i] and i:
         print(f"first mismatch {i} instructions after the anchor")
-        print(f"        {head:44s}   {head}")
+        print(f"        {head:52s}   {head}")
         for j in range(max(0, i - context), min(n, i + context)):
             m = '*' if a[j] != b[j] else ' '
-            print(f"  {m}{j:7d}  {' '.join(a[j]):44s}   {' '.join(b[j])}")
+            print(f"  {m}{j:7d}  {' '.join(a[j]):52s}   {' '.join(b[j])}")
         sys.exit(1)
 print(f"identical over {n} instructions")
 sys.exit(0)
