@@ -1720,6 +1720,13 @@ impl Gb {
                 self.m3 = false;
                 self.wx_trig = false;
                 self.window_line = 255;
+                // Mode 3's end goes with it.  `vram_locked` reads this on every
+                // access and it is only rewritten at LY_DOT, which the first
+                // line after an enable does not reach -- `ppu_dot` restarts at
+                // 7, past dot 3 -- so the whole of that line unlocked the VRAM
+                // bus at the mode-3 end of whatever line was being drawn when
+                // the panel went dark.
+                self.mode3_end = 0;
                 // The line the LCD comes back on has no OAM scan, so nothing
                 // would otherwise clear the list the scan left behind before
                 // the panel went dark.
