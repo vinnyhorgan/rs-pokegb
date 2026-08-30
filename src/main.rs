@@ -3227,15 +3227,15 @@ impl ApplicationHandler for App {
             // largest whole multiple that fits and the pixels stay square.
             .with_inner_size(PhysicalSize::new(800, 720))
             .with_min_inner_size(PhysicalSize::new(160, 144));
-        let window = Arc::new(event_loop.create_window(attrs).unwrap());
+        let window = Arc::new(
+            event_loop.create_window(attrs).unwrap_or_else(|e| die("could not open a window", e)),
+        );
         let size = window.inner_size();
         let surface = SurfaceTexture::new(size.width, size.height, window.clone());
-        // The one unwrap left in the window layer that a player can hit: there
-        // is no GPU this can run on, and nothing sensible to do about it.
-        let pixels = Pixels::new(160, 144, surface).unwrap_or_else(|e| {
-            eprintln!("rs-pokegb: could not get a drawing surface: {e}");
-            std::process::exit(1);
-        });
+        // Nothing sensible to do about a machine with no GPU this can run on,
+        // but a sentence about it beats a backtrace.
+        let pixels = Pixels::new(160, 144, surface)
+            .unwrap_or_else(|e| die("could not get a drawing surface", e));
         self.pixels = Some(pixels);
         self.window = Some(window);
     }
@@ -3739,12 +3739,23 @@ fn write_png(path: &std::path::Path, screen: &[u32; 23040]) -> std::io::Result<(
     fs::write(path, png)
 }
 
+// Every way the player layer can fail to start goes through here.  A panic
+// would say the same thing with a backtrace over it, and none of these are
+// bugs: they are a machine that has no display, or a path that is not a file.
+fn die(what: &str, e: impl std::fmt::Display) -> ! {
+    eprintln!("rs-pokegb: {what}: {e}");
+    std::process::exit(1);
+}
+
 fn main() {
     // The ROM to play, and beside it the save file for it.  With no argument it
     // is rom.gb in the working directory, which is how this has always started.
-    let path = std::env::args().nth(1).unwrap_or_else(|| "rom.gb".into());
+    // `args_os`, not `args`: a path is bytes on this platform and `args` panics
+    // during iteration on any argument that is not valid Unicode, which is a
+    // perfectly legal filename.
+    let path = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap_or_else(|| "rom.gb".into()));
     let rom = fs::read(&path).unwrap_or_else(|e| {
-        eprintln!("rs-pokegb: could not read {path}: {e}");
+        eprintln!("rs-pokegb: could not read {}: {e}", path.display());
         eprintln!("usage: rs-pokegb [path to a Pokemon Blue ROM]   (default: rom.gb)");
         std::process::exit(1);
     });
@@ -3753,10 +3764,10 @@ fn main() {
     // cartridge header is far more likely to be a typo than a cartridge, and
     // saying so beats a black window.
     if rom.len() < 0x8000 {
-        eprintln!("rs-pokegb: {path} is {} bytes; the smallest cartridge is 32768", rom.len());
+        eprintln!("rs-pokegb: {} is {} bytes; the smallest cartridge is 32768", path.display(), rom.len());
         std::process::exit(1);
     }
-    let rom_path = std::path::PathBuf::from(&path);
+    let rom_path = path;
     let sav_path = rom_path.with_extension("sav");
 
     // Everything this emulator writes is the ROM's name with the extension
@@ -3768,7 +3779,7 @@ fn main() {
         .chain((1..=4).map(|n| rom_path.with_extension(format!("state{n}"))))
         .collect();
     if mine.contains(&rom_path) {
-        eprintln!("rs-pokegb: {path} is the name of a file this emulator writes.");
+        eprintln!("rs-pokegb: {} is the name of a file this emulator writes.", rom_path.display());
         eprintln!("rename the ROM -- loading it would overwrite it.");
         std::process::exit(1);
     }
@@ -3784,18 +3795,18 @@ fn main() {
     OpenOptions::new()
         .read(true).write(true).create(true).truncate(false)
         .open(&sav_path)
-        .unwrap_or_else(|e| {
-            eprintln!("rs-pokegb: could not open {}: {e}", sav_path.display());
-            std::process::exit(1);
-        });
-    let mut extram = fs::read(&sav_path).unwrap_or_default();
+        .unwrap_or_else(|e| die(&format!("could not open {}", sav_path.display()), e));
+    // Not `unwrap_or_default`: a save that cannot be read would come back as
+    // zeros, Blue would offer a new game over the top of it, and the first
+    // thing the player did would write that over the file.
+    let mut extram = fs::read(&sav_path)
+        .unwrap_or_else(|e| die(&format!("could not read {}", sav_path.display()), e));
     extram.resize(32768, 0);
     // What is on disk right now, so the first thing the game writes is compared
     // against the truth rather than against zeros.
     let saved = extram.clone();
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
+    let event_loop = EventLoop::new().unwrap_or_else(|e| die("could not reach a display", e));
     // No boot ROM: `Gb::new` starts the machine in the state a real one is in
     // by the time the logo has scrolled and control reaches 0x100.
     let mut gb = Gb::new(rom, extram);
@@ -3837,7 +3848,7 @@ fn main() {
         toast_left: 0,
         shots: 0,
     };
-    event_loop.run_app(&mut app).unwrap();
+    event_loop.run_app(&mut app).unwrap_or_else(|e| die("the event loop stopped", e));
 }
 
 // =============================================================================
