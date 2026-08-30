@@ -2591,6 +2591,36 @@ fn main() {
 // calls apu_run, apu_read and apu_write.
 // =============================================================================
 
+// -----------------------------------------------------------------------------
+// THE SOUND HARDWARE, IN ONE PAGE
+//
+// Four channels, each producing a number from 0 to 15, mixed and sent to the
+// two speakers.  There is no PCM: everything below is a counter.
+//
+//   1  a square wave with a *sweep* -- a frequency that slides on its own
+//   2  the same square wave without the sweep
+//   3  a wave that plays 32 four-bit samples the game wrote into FF30-FF3F
+//   4  noise, from a shift register that feeds its own bottom bit back
+//
+// Each square channel counts down from its period; when the counter runs out it
+// steps to the next of eight *duty* positions, and the duty pattern decides
+// whether this position outputs the channel's volume or zero.  Change the
+// period and you change the pitch; change the duty and you change the timbre.
+//
+// Three things are clocked not by the channels but by a *frame sequencer*, which
+// is just bit 12 of DIV -- the same divider the CPU can read -- giving 512 Hz:
+//
+//   256 Hz   the length counters, which switch a channel off after a set time
+//   128 Hz   the sweep
+//    64 Hz   the envelopes, which walk a channel's volume up or down
+//
+// Everything in this section that looks strange is a real hardware behaviour
+// that Pokemon's sound engine reaches.  The one worth naming is the "zombie"
+// write: writing NRx2 while a channel is playing does not simply set the volume,
+// it nudges it, by an amount that depends on both the old and the new value.
+// Blue's engine writes NRx2 constantly, so getting this wrong is audible.
+// -----------------------------------------------------------------------------
+
 // io indices of FF10-FF3F
 const NR10: usize = 272;
 const NR11: usize = 273;
@@ -2615,6 +2645,7 @@ const NR51: usize = 293;
 const NR52: usize = 294;
 const WAVE: usize = 304;
 
+// The four duty cycles a square channel can be set to: 12.5%, 25%, 50%, 75%.
 const DUTIES: [[u8; 8]; 4] = [
     [0, 0, 0, 0, 0, 0, 0, 1],
     [1, 0, 0, 0, 0, 0, 0, 1],
@@ -2628,6 +2659,8 @@ const READ_MASK: [u8; 23] = [
     0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70,
 ];
 
+// T-cycles per second.  Everything in this file that talks about time is
+// counted in these.
 const CLOCK: u32 = 4194304;
 
 // The envelope's step is clocked by a latch armed on one frame-sequencer edge
@@ -2735,6 +2768,9 @@ struct Apu {
 }
 
 impl Gb {
+    // Each channel has an analogue converter in front of it, and it is switched
+    // off by setting the channel's volume-and-direction register to zero.  A
+    // channel whose converter is off is silent no matter what it is doing.
     fn apu_dac(&self, ch: usize) -> bool {
         match ch {
             0 => self.io[NR12] & 0xF8 != 0,
@@ -2781,6 +2817,9 @@ impl Gb {
         }
     }
 
+    // The noise channel is a 15-bit shift register whose new top bit is the
+    // exclusive-or of the bottom two.  In "narrow" mode the feedback also goes
+    // into bit 6, which shortens the sequence enough to sound like a pitch.
     fn apu_step_lfsr(&mut self) {
         let mask = if self.apu.noise.narrow { 0x4040 } else { 0x4000 };
         let high = (self.apu.noise.lfsr ^ (self.apu.noise.lfsr >> 1) ^ 1) & 1;
@@ -2794,6 +2833,9 @@ impl Gb {
         self.apu_set_noise();
     }
 
+    // Catch the sound hardware up to `target`, one T-cycle at a time.  Called
+    // from `ppu_run`, so the sound is always exactly as up to date as the
+    // picture is.
     fn apu_run(&mut self, target: u16) {
         let mut div = self.div();
         while self.apu.prev_cycles != target {
