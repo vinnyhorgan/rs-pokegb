@@ -72,8 +72,14 @@ if [ -s "$W/deep/sb/blocks.txt" ]; then
     echo "-- instruction lockstep" | tee -a "$SUMMARY"
     step python3 "$HERE/../compare_exec.py" "$W/deep/sb/blocks.txt" "$W/deep/pg/blocks.txt"
 else
-    echo
-    echo "(no SameBoy block hash yet: run deep.sh in full once for instruction lockstep)"
+    # Loudly, and into the summary.  This used to be one quiet line on stdout,
+    # so a --rs-only run with no SameBoy blocks to hand dropped the entire
+    # instruction lockstep and still printed a bare PASS -- and --rs-only is
+    # the mode the contract recommends iterating in.
+    echo | tee -a "$SUMMARY"
+    echo "-- instruction lockstep NOT RUN: no SameBoy block hash" | tee -a "$SUMMARY"
+    echo "   run deep.sh in full once; this compared frame samples only" | tee -a "$SUMMARY"
+    SKIPPED=1
 fi
 
 # Every number above is deterministic, so the whole summary is checked in.  A
@@ -92,5 +98,11 @@ if [ -n "${FULL:-}" ] && [ "$N" -eq "$FULL" ] && [ -f "$EXPECTED" ]; then
 fi
 
 echo
-if [ $FAIL -eq 0 ]; then echo "PASS"; else echo "FAIL"; fi
+if [ $FAIL -ne 0 ]; then
+    echo "FAIL"
+elif [ -n "${SKIPPED:-}" ]; then
+    echo "PASS (frame samples only -- no instruction lockstep)"
+else
+    echo "PASS"
+fi
 exit $FAIL
