@@ -9,9 +9,10 @@ That property is the entire value of this repository. It took weeks to reach and
 one careless commit to lose. Everything below exists to protect it.
 
 There is a third tape: `verify/sgb.sh` runs the game as a Super Game Boy, and it
-is the only thing here that can see a **colour**. Every column of it is now
-identical too — 2170/2170 on the palettes, the attribute map, the packet receiver
-and the rendered shades, and 2123/2123 on the colour frame. `plan.md` §8.5 is
+is the only thing here that can see a **colour**. It runs the same 9500-frame
+walk as the DMG tape, and every column of it is identical too — 9500/9500 on the
+palettes, the attribute map, the packet receiver and the rendered shades, and
+9453/9453 on the colour frame. `plan.md` §8.5 is
 worth reading for what it found: for months every pixel that was not black or
 white was the wrong colour, and no other tape could have noticed, because they
 all reduce the panel to four shades.
@@ -37,8 +38,8 @@ report prettier, and the comparison scripts already account for them.
 ```
 verify/build.sh                                     regenerate + build harness
 verify/quick.sh                                     DMG, rs side only     ~25 s
-verify/sgb.sh --rs-only                             SGB colour, rs side   ~15 s
-verify/sgb.sh ~/blue/SameBoy                        SGB colour, both      ~2 min
+verify/sgb.sh --rs-only                             SGB colour, rs side   ~25 s
+verify/sgb.sh ~/blue/SameBoy                        SGB colour, both      ~50 s
 verify/run.sh ~/blue/SameBoy                        DMG, everything      ~7 min
 verify/tas/deep.sh --rs-only 42000                  AGB, 13 cols + lockstep  ~70 s
 verify/tas/deep.sh --rs-only                        AGB, whole movie      ~9 min

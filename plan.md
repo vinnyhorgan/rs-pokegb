@@ -74,17 +74,17 @@ money because it never plays. It passed on the first run, with no change to the
 emulator at all -- which is the first evidence in this project that the thing
 generalises past the one movie it was tuned on.
 
-**SGB — `verify/walk.txt` again, 2170 frames, from a `$100` handoff.**
+**SGB — `verify/walk.txt` again, all 9500 frames, from a `$100` handoff.**
 `verify/sgb.sh` is one command. It is the only comparison here that can see a
 **colour**, and every column of it is now identical. §8.5 has all of it.
 
 | stream | result |
 |---|---|
 | instruction lockstep | 6,619,136 instructions identical |
-| palettes, attribute map, transferred palettes, packet receiver | 2170/2170 each |
-| the twelve machine-state columns other than the screen | 2170/2170 each |
-| rendered shades | 2170/2170 |
-| colour frame, 160×144 of RGB | 2123/2123 |
+| palettes, attribute map, transferred palettes, packet receiver | 9500/9500 each |
+| the twelve machine-state columns other than the screen | 9500/9500 each |
+| rendered shades | 9500/9500 |
+| colour frame, 160×144 of RGB | 9453/9453 |
 
 The 47 frames the colour column does not cover are SameBoy's own SGB intro
 animation, which is SNES boot-program output and has no counterpart in an
@@ -632,7 +632,7 @@ the only colouring Game Freak chose — a GBC or a GBA instead washes the whole
 game in the one palette its boot ROM picks from the title hash, which is what
 `PALETTE` holds.
 
-**The tape.** `verify/sgb.sh` is one command, 2170 frames of `walk.txt` replayed
+**The tape.** `verify/sgb.sh` is one command, 9500 frames of `walk.txt` replayed
 on `sameboy_tester --sgb` against `GB_MODEL_SGB2` and `sgb2_boot.bin`, from a
 `$100` handoff that now carries the SGB's own state as well as the machine's.
 `verify/expected-sgb.txt` pins the summary. Where it stands:
@@ -640,18 +640,18 @@ on `sameboy_tester --sgb` against `GB_MODEL_SGB2` and `sgb2_boot.bin`, from a
 | stream | result |
 |---|---|
 | instruction lockstep | 6,619,136 instructions identical, all twelve fields |
-| palettes in play, attribute map, transferred palettes | 2170/2170 each |
-| packet receiver — ready flags, bit index, partial command, mask, transfer | 2170/2170 |
-| the twelve machine-state columns other than the screen | 2170/2170 each |
-| rendered shades | 2170/2170 |
-| **colour frame, 160×144 of RGB** | **2123/2123** |
+| palettes in play, attribute map, transferred palettes | 9500/9500 each |
+| packet receiver — ready flags, bit index, partial command, mask, transfer | 9500/9500 |
+| the twelve machine-state columns other than the screen | 9500/9500 each |
+| rendered shades | 9500/9500 |
+| **colour frame, 160×144 of RGB** | **9453/9453** |
 
 `rgb` is the only column in this repository that can see a colour at all.
 Every other column of every other tape reduces the panel to four shades, so a
 palette could have been wrong in all of them and nothing would have failed —
 and one was, for as long as this section said "shipped, not verified".
 
-**What the tape found.** Seven real faults, none of which any other tape can
+**What the tape found.** Eight real faults, none of which any other tape can
 reach:
 
 * **Every non-grey pixel was the wrong colour.** `sgb_rgb` scaled 15-bit
@@ -712,6 +712,18 @@ reach:
   frame 1155. It is worth knowing how nearly this hid: the blend is *needed* on
   the DMG tape (dropping it costs frames 1113 and 3978) and *wrong* on the SGB
   tape, so either tape alone would have argued for the wrong answer.
+* **An SGB has no key matrix to rewire, so it has no switching delay.** rs-pokegb
+  modelled the DMG's — 12 or 24 T-cycles during which both halves of the matrix
+  read as wired, which is why Gen 1 reads `FF00` ten times in a row — and gated
+  it off for the AGB only. SameBoy gates it off for the SGB too
+  (`!GB_is_cgb(gb) && !GB_is_sgb(gb)` in `Core/memory.c`): an SGB's joypad lines
+  come from the console through the ICD2 and are digital, with nothing to settle.
+  The cost was fifteen instructions out of 33.6 million, each of them the first
+  of Blue's ten reads and each immediately overwritten by the second — which is
+  why every one of the nineteen frame-sampled columns was already identical, and
+  only the instruction lockstep could see it. **This was found by lengthening the
+  tape, not by changing the emulator**: the first 2170 frames never reach the
+  program point.
 
 Both of the frames this section used to list as open are closed. The two that
 were hardest to see were hidden behind each other: the blanking fix made 271

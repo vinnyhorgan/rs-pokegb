@@ -188,7 +188,7 @@ format:
 | `recv` | the packet receiver: three ready flags, bit index, partial command, mask mode, transfer countdown and destination, player count |
 | `rgb` | the finished 160×144 colour frame |
 
-Every column is identical over all 2170 frames. Getting the last two of them
+Every column is identical over all 9500 frames. Getting the last two of them
 took the LCD's own line counter, the frame it decides is never sent, a WY
 comparison that a register write makes, and a one-pixel palette blend that a DMG
 has and an SGB does not; `plan.md` §8.5 has all four, and the last of them is
