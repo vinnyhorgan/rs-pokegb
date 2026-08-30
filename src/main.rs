@@ -3575,6 +3575,20 @@ fn main() {
     let rom_path = std::path::PathBuf::from(&path);
     let sav_path = rom_path.with_extension("sav");
 
+    // Everything this emulator writes is the ROM's name with the extension
+    // changed, so a ROM *called* `blue.sav` or `blue.state1` would have the file
+    // it was loaded from opened for writing and truncated to 32 KB the first
+    // time the game saved.  Nobody will do this on purpose and it destroys the
+    // cartridge if they do, so it is checked rather than trusted.
+    let mine: Vec<std::path::PathBuf> = std::iter::once(sav_path.clone())
+        .chain((1..=4).map(|n| rom_path.with_extension(format!("state{n}"))))
+        .collect();
+    if mine.contains(&rom_path) {
+        eprintln!("rs-pokegb: {path} is the name of a file this emulator writes.");
+        eprintln!("rename the ROM -- loading it would overwrite it.");
+        std::process::exit(1);
+    }
+
     // The cartridge's battery-backed RAM.  A file that does not exist yet, or is
     // the wrong length, is padded with zeros -- Blue's own checksum then fails
     // and it offers a new game.
