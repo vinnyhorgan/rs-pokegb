@@ -938,12 +938,29 @@ fn main() {
             for p in &g.sgb.pal { f(*p as u8); f((*p >> 8) as u8) }
             h
         };
+        // The sound the frame made goes into the hash as well as the picture.
+        // Nothing else here can see the APU's internals -- its registers are in
+        // `io` and are hashed, but the envelope countdowns, the LFSR, the wave
+        // index and the sweep shadow are not, and none of them feeds back into
+        // anything the CPU or the panel does.  A field of `Noise` dropped from
+        // its pack list would come back zero, sound wrong for the rest of the
+        // run and pass this test in silence.  So the APU is given a sample rate
+        // and made to render, and the samples are folded in before they are
+        // dropped.
+        apu_tune(&mut gb.apu, 48000);
         let run = |g: &mut Gb, n: usize| {
             let mut out = Vec::with_capacity(n);
             for _ in 0..n {
                 g.run_until_present();
+                let mut h = hash(g);
+                for s in &g.apu.out {
+                    for b in s.to_le_bytes() {
+                        h ^= b as u64;
+                        h = h.wrapping_mul(0x100000001b3);
+                    }
+                }
                 g.apu.out.clear();
-                out.push(hash(g));
+                out.push(h);
             }
             out
         };
