@@ -2678,6 +2678,14 @@ impl Gb {
 // tell, and the ring is five times this, so a late frame still costs nothing.
 const AUDIO_LATENCY_MS: usize = 40;
 
+// How long the sound device is allowed to ask for nothing before the loop stops
+// believing it.  The emulator's speed is the sound card's crystal, which is a
+// good clock right up until the device stops running -- and then it is not a
+// slow clock, it is a stopped one, and the game stops with it.  A quarter of a
+// second is far longer than the ring can legitimately stay full and far shorter
+// than anyone would sit looking at a frozen picture.
+const AUDIO_DEAD_FRAMES: u32 = 15;
+
 // The most real time the loop will ever try to make up in one go.  Anything
 // longer than this is a stall rather than a hiccup, and `wall_frames` throws it
 // away instead.
@@ -2723,6 +2731,11 @@ struct App {
     window: Option<Arc<Window>>,
     pixels: Option<Pixels<'static>>,
     audio: Option<Audio>,
+    // Real frames that have gone by with the sound device asking for nothing,
+    // and whether that has gone on long enough to give up on it and go back to
+    // pacing the game on the wall clock.
+    starved: u32,
+    deaf: bool,
     // What the .sav on disk currently holds, so that the only writes to it are
     // the ones that would change it.
     saved: Vec<u8>,
@@ -3393,7 +3406,9 @@ impl App {
         if self.fast {
             return real * FAST_FORWARD;
         }
-        if let Some(audio) = &self.audio {
+        if let Some(audio) = &self.audio
+            && !self.deaf
+        {
             let target = audio.rate as usize * AUDIO_LATENCY_MS / 1000 * 2;
             let queued = audio.cap - audio.ring.slots();
             // Whole frames only; the remainder is picked up next time.  The cap
@@ -3451,6 +3466,19 @@ impl App {
         // `phase` counts *frames of the game*: turbo is an input to the machine
         // and has to pulse on the machine's clock, not the host's.
         let due = self.frames_due(real);
+        // A sound device that stops taking samples never asks for another frame,
+        // and the game stops dead with it: no picture, no sound, and nothing to
+        // do but restart.  Unplugging a USB headset is enough.  So watch the
+        // wall clock alongside the ring, and when the two disagree for long
+        // enough, believe the wall clock.  Nothing needs undoing if the device
+        // comes back -- real time is what the no-sound-card path runs on anyway.
+        if !self.deaf && !self.paused && !self.rewinding && self.audio.is_some() {
+            self.starved = if due > 0 { 0 } else { self.starved + real as u32 };
+            if self.starved >= AUDIO_DEAD_FRAMES {
+                self.deaf = true;
+                self.say("SOUND STOPPED");
+            }
+        }
         for _ in 0..due {
             self.phase = self.phase.wrapping_add(1);
             self.apply_keys();
@@ -3703,6 +3731,8 @@ fn main() {
         window: None,
         pixels: None,
         audio,
+        starved: 0,
+        deaf: false,
         saved,
         rom_path,
         sav_path: sav_path.clone(),
