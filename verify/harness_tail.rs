@@ -702,7 +702,7 @@ fn main() {
     gb.sgb.show = std::env::var("PG_SGB_GBC").is_err();
     if let Ok(p) = std::env::var("PG_HANDOFF") {
         let text = std::fs::read_to_string(p).unwrap();
-        let mut num = |k: &str| -> u64 {
+        let num = |k: &str| -> u64 {
             let l = text.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap();
             l[k.len() + 1..].trim().parse().unwrap()
         };
