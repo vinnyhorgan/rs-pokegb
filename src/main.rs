@@ -3364,9 +3364,16 @@ impl App {
         if let Some(audio) = &self.audio {
             let target = audio.rate as usize * AUDIO_LATENCY_MS / 1000 * 2;
             let queued = audio.cap - audio.ring.slots();
-            // Whole frames only; the remainder is picked up next time.
-            return target.saturating_sub(queued) * CLOCK as usize
+            // Whole frames only; the remainder is picked up next time.  The cap
+            // never binds in normal running -- a whole ring's deficit is under
+            // three frames and the loop turns a thousand times a second -- but
+            // it is what stops a sound card that has stopped taking samples from
+            // reading as "starving" and being answered with everything the CPU
+            // can produce.  Anything the sound device says beyond real time is
+            // wrong; only fast-forward is allowed to outrun the clock.
+            let want = target.saturating_sub(queued) * CLOCK as usize
                 / (70224 * 2 * audio.rate as usize);
+            return want.min(MAX_CATCHUP);
         }
         real
     }
