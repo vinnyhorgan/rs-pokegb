@@ -11,7 +11,9 @@ It exits non-zero if anything differs.
 
 ## What is compared
 
-Two tapes:
+Two tapes. Only the second is run by anything now -- `input.txt` is kept
+because the quirk table further down was measured on it, and because what it
+missed is the most useful thing in this file:
 
 * `input.txt`, 8000 frames. **This is not a playthrough.** It is one Start press
   and 165 A presses, forty frames apart, and nothing else -- no directional
