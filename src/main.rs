@@ -3025,17 +3025,24 @@ impl App {
         self.say("RESET");
     }
 
+    // Beside the ROM, like the battery save and the save states, and not in
+    // whatever directory the emulator happened to be started from -- which for
+    // anything launched from a desktop is the home directory or `/`.
     fn screenshot(&mut self) {
-        let name = loop {
+        let (name, path) = loop {
             self.shots += 1;
-            let n = format!("shot-{:03}.png", self.shots);
-            if !std::path::Path::new(&n).exists() {
-                break n;
+            let name = format!("shot-{:03}.png", self.shots);
+            let path = self.rom_path.with_file_name(&name);
+            if !path.exists() {
+                break (name, path);
             }
         };
-        match write_png(&name, &self.gb.screen) {
+        match write_png(&path, &self.gb.screen) {
             Ok(()) => self.say(format!("SAVED {name}")),
-            Err(_) => self.say("SCREENSHOT FAILED"),
+            Err(e) => {
+                eprintln!("could not write {}: {e}", path.display());
+                self.say("SCREENSHOT FAILED");
+            }
         }
     }
 
@@ -3481,7 +3488,7 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
     out.extend_from_slice(&crc32(&with_kind).to_be_bytes());
 }
 
-fn write_png(path: &str, screen: &[u32; 23040]) -> std::io::Result<()> {
+fn write_png(path: &std::path::Path, screen: &[u32; 23040]) -> std::io::Result<()> {
     let (w, h) = (160 * SHOT_SCALE, 144 * SHOT_SCALE);
 
     // Scanlines, each introduced by a filter byte -- 0, meaning "stored as is".
