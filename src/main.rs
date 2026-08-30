@@ -1586,6 +1586,10 @@ impl Gb {
                 {
                     self.wy_trig = true;
                 }
+                // V-blank: the interrupt the game waits for, once a frame.  On
+                // a plain Game Boy this is also where the finished picture is
+                // handed to the panel; on an SGB it is not -- see the LCD line
+                // counter above.
                 if self.ppu_dot == VBLANK_DOT && ly == 144 {
                     self.io[IF] |= 1;
                     if !self.sgb.on {
@@ -1652,6 +1656,9 @@ impl Gb {
                     }
                 }
 
+            // LCDC bit 7 clear: the panel is off.  Everything about the frame
+            // resets, LY reads 0, and the screen shows white.  Blue switches the
+            // LCD off for map loads and for most of its transitions.
             } else {
                 self.io[LY] = 0;
                 self.line = 0;
@@ -1670,6 +1677,10 @@ impl Gb {
                     self.present(true);
                 }
             }
+            // The OAM DMA copies 160 bytes at one byte per machine cycle,
+            // independently of the CPU, and this is where it advances.  0xA1 is
+            // the idle marker; 0xA0 and above is the two-cycle warm-up before
+            // the first byte moves.
             if self.dma_dest != 0xA1 {
                 self.dma_acc += 1;
                 if self.dma_acc == 4 {
@@ -1683,6 +1694,8 @@ impl Gb {
                     }
                 }
             }
+            // ...and this is the button matrix finishing its rewiring, a few
+            // cycles after the write that started it.
             if self.joyp_delay != 0 {
                 self.joyp_delay -= 1;
                 if self.joyp_delay == 0 {
@@ -1739,13 +1752,32 @@ impl Gb {
         }
     }
 
+    // One instruction -- or one interrupt dispatch, or one idle cycle of HALT.
+    // This is the whole CPU.
+    //
+    // The opcode table is not a table: the Sharp SM83's encoding is regular
+    // enough that a match on bit patterns is both shorter and easier to check
+    // against the manual than 256 arms would be.  `opcode & 0xC6 == 0x04` is
+    // "every INC/DEC of an 8-bit operand", and so on.  Where an arm lists
+    // literal opcodes it is because the pattern is not worth the puzzle.
+    //
+    // Timing is not written down here either.  Every memory access goes through
+    // `mem8`, which spends the machine cycle it costs, so an instruction takes
+    // exactly as long as the accesses it makes -- plus an explicit `tick` for
+    // the cycles that are pure internal work.
     fn step(&mut self) {
         let ime = self.ime;
+        // EI takes effect after the *next* instruction, not this one -- which is
+        // why `ime` above is a snapshot of the flag as it stood before this.
+        // Blue relies on it: `ei; halt` must not take the interrupt before HALT.
         if self.ei_delay {
             self.ime = true;
             self.ei_delay = false;
         }
+        // V-blank is the only interrupt this emulator has, because it is the
+        // only one Blue enables.  Dispatch pushes PC and jumps to 0x40.
         if ime && self.io[IF] & self.io[IE] & 1 != 0 {
+            // A CGB spends one extra cycle waking out of HALT to dispatch.
             if self.halt && self.agb {
                 self.tick();
             }
@@ -1755,6 +1787,7 @@ impl Gb {
             self.cycles = self.cycles.wrapping_add(8);
             self.push(self.pc);
             self.pc = 64;
+        // HALT: burn cycles until something sets a bit in IF.
         } else if self.halt {
             self.tick();
         } else {
