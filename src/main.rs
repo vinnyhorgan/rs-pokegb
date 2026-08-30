@@ -3034,6 +3034,7 @@ impl App {
         match &self.slots[slot] {
             Some(state) => {
                 self.gb.clone_from(state);
+                self.retune();
                 // The state carries its own cartridge RAM, so the file on disk
                 // is now out of date with the machine.  Say so and it is written
                 // back at the end of this frame.
@@ -3045,10 +3046,20 @@ impl App {
         }
     }
 
+    // Whatever built or replaced the machine, the sound card did not change.
+    // A state file carries the sample rate of the machine that wrote it, and a
+    // brand new `Gb` carries none at all, so this is called after both.
+    fn retune(&mut self) {
+        if let Some(audio) = &self.audio {
+            apu_tune(&mut self.gb.apu, audio.rate);
+        }
+    }
+
     fn reset(&mut self) {
         let extram = std::mem::take(&mut self.gb.extram);
         self.gb = Gb::new(self.rom.to_vec(), extram);
         self.gb.sgb.on = true;
+        self.retune();
         self.rewind.clear();
         self.say("RESET");
     }
@@ -4795,6 +4806,18 @@ impl Gb {
 // the emulator, and *how full it is kept* is the audio latency -- see `Audio`
 // and RedrawRequested above.  Everything here returns None rather than failing,
 // so a machine with no sound device still runs the game.
+// Point the APU at a sound card running at `rate`.  Two fields, and they are the
+// only part of the machine that comes from outside it -- which is why they have
+// to be put back by hand after anything that builds a fresh `Gb` or unpacks one
+// from a file.  `Gb::new` leaves `sample_rate` at zero, and an APU with a sample
+// rate of zero renders no samples at all: the ring then never refills, the frame
+// loop reads that as "the sound card is starving" and runs the game at about two
+// thousand frames a second.  That was Ctrl+R for one release.
+fn apu_tune(apu: &mut Apu, rate: u32) {
+    apu.sample_rate = rate;
+    apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / rate as f64) as f32;
+}
+
 fn audio_start(apu: &mut Apu) -> Option<Audio> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_output_device()?;
@@ -4824,7 +4847,6 @@ fn audio_start(apu: &mut Apu) -> Option<Audio> {
         )
         .ok()?;
     stream.play().ok()?;
-    apu.sample_rate = rate;
-    apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / rate as f64) as f32;
+    apu_tune(apu, rate);
     Some(Audio { _stream: stream, ring: producer, rate, cap })
 }

@@ -911,8 +911,7 @@ fn main() {
         }
     }
     if let Ok(w) = std::env::var("PG_WAV") {
-        gb.apu.sample_rate = 48000;
-        gb.apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / 48000.0) as f32;
+        apu_tune(&mut gb.apu, 48000);
         unsafe { WAV = Some(std::fs::File::create(w).unwrap()); }
     }
     // PG_STATETEST: is a clone of the machine a complete one?
