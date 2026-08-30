@@ -2254,6 +2254,9 @@ impl Gb {
         }
     }
 
+    // A complete packet has arrived.  The top five bits of its first byte say
+    // which of the SGB's commands it is; only the four Blue actually sends are
+    // acted on, and the rest fall through the catch-all at the bottom.
     fn sgb_command(&mut self) {
         // A zero packet count is a malformed command.
         if self.sgb.cmd[0] & 7 == 0 {
@@ -2415,6 +2418,7 @@ const SGB_CURVE: [u8; 32] = [
     114, 123, 133, 143, 153, 163, 173, 182, 192, 202, 211, 220, 229, 238, 247, 255,
 ];
 
+// Five bits per channel, blue highest, through the curve above.
 fn sgb_rgb(c: u16) -> u32 {
     let ch = |v: u16| SGB_CURVE[(v & 31) as usize] as u32;
     0xFF000000 | (ch(c >> 10) << 16) | (ch(c >> 5) << 8) | ch(c)
@@ -2440,6 +2444,8 @@ struct App {
 }
 
 impl ApplicationHandler for App {
+    // The window is created here rather than in `main` because winit only hands
+    // out a display connection once the event loop is running.
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -2455,6 +2461,9 @@ impl ApplicationHandler for App {
         self.window = Some(window);
     }
 
+    // Keyboard: WASD is the pad, Enter is Start, Backspace is Select, K and J
+    // are A and B.  Left shift fast-forwards, C toggles the SGB colours, and
+    // alt+Enter goes full screen.
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -2673,6 +2682,8 @@ struct Envelope {
 }
 
 impl Envelope {
+    // Arm on the rising edge, act on the falling one.  If the volume was already
+    // at whichever end it is walking towards, the envelope locks and stops.
     fn set(&mut self, value: bool, up: bool, volume: u8) {
         if self.clock == value {
             return;
@@ -2790,6 +2801,8 @@ impl Gb {
         }
     }
 
+    // A square channel outputs its volume or nothing, depending on where in the
+    // duty pattern it currently sits.
     fn apu_set_square(&mut self, i: usize) {
         if self.apu.square[i].surpressed {
             return;
@@ -2803,12 +2816,15 @@ impl Gb {
         self.apu_set(i, v);
     }
 
+    // Channel 3 outputs one of the 32 four-bit samples in FF30-FF3F -- two per
+    // byte, high nibble first -- shifted right to give its four volume levels.
     fn apu_set_wave(&mut self) {
         let b = self.apu.wave.byte;
         let nibble = if self.apu.wave.index & 1 != 0 { b & 0xF } else { b >> 4 };
         self.apu_set(2, nibble >> self.apu.wave.shift);
     }
 
+    // Channel 4 outputs its volume or nothing, on the shift register's low bit.
     fn apu_set_noise(&mut self) {
         self.apu.noise.lfsr_sample = self.apu.noise.lfsr & 1 != 0;
         if self.apu.active[3] {
@@ -3055,6 +3071,8 @@ impl Gb {
         }
     }
 
+    // One 64 Hz envelope step for a square channel: the volume walks one level
+    // up or down, in the direction NRx2 bit 3 chose.
     fn apu_tick_square_envelope(&mut self, i: usize) {
         self.apu.square[i].env.set(false, false, 0);
         if self.apu.square[i].env.locked {
@@ -3072,6 +3090,7 @@ impl Gb {
         }
     }
 
+    // The same, for the noise channel.
     fn apu_tick_noise_envelope(&mut self) {
         self.apu.noise.env.set(false, false, 0);
         if self.apu.noise.env.locked {
@@ -3168,6 +3187,10 @@ impl Gb {
         Gb::apu_nrx2_step(volume, value, 0xFF, countdown, env);
     }
 
+    // Reading a sound register.  Most of them have bits that are not wired to
+    // anything and read back as 1 -- that is READ_MASK.  NR52 is assembled from
+    // which channels are alive, and wave RAM is almost unreadable while channel
+    // 3 is playing.
     fn apu_read(&self, addr: u16) -> u8 {
         let reg = addr as usize & 511;
         if reg == NR52 {
@@ -3194,6 +3217,11 @@ impl Gb {
         self.io[reg] | READ_MASK[reg - NR10]
     }
 
+    // Writing a sound register.  This is the longest function in the file and
+    // very nearly all of it is hardware quirk: which writes take effect at once
+    // and which wait for the next frame-sequencer tick, what a trigger (NRx4 bit
+    // 7) restarts and what it leaves alone, and the zombie-volume rules in
+    // `apu_nrx2`.  Each block says which behaviour it is reproducing.
     fn apu_write(&mut self, addr: u16, value: u8) {
         let mut reg = addr as usize & 511;
         // While the APU is off only NR52 and the DMG's length counters listen.
@@ -3640,6 +3668,8 @@ impl Gb {
         };
     }
 
+    // NR52 bit 7 going high: the frame sequencer restarts, and its first step
+    // is skipped.
     fn apu_power_on(&mut self) {
         let div = self.div().wrapping_add(4);
         self.apu_clear();
