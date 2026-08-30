@@ -80,6 +80,7 @@
 // and measurably did nothing.
 
 use pixels::{Pixels, SurfaceTexture};
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, Write};
 use std::sync::Arc;
@@ -251,12 +252,17 @@ const IE: usize = 511;
 // none of them).
 // ---------------------------------------------------------------------------
 
+// The whole machine, and nothing but the machine.  It is `Clone` on purpose:
+// a save state is a clone of this, and rewind is a ring of them.  That works
+// only because every field is plain data -- the ROM is shared rather than
+// copied, and the audio ring producer lives in the window layer, not here.
+#[derive(Clone)]
 struct Gb {
     // --- the cartridge ----------------------------------------------------
     // Blue is 1 MB, mapped in two halves.  The first 16 KB is always bank 0;
     // the second 16 KB is whichever bank the game last selected, and `rom1` is
     // the byte offset of that bank inside `rom`.
-    rom: Vec<u8>,
+    rom: Arc<[u8]>,
     rom1: usize,
     // Save memory, 32 KB in four banks, living on the cartridge behind a
     // battery.  The emulator only ever touches the bytes; getting them to and
@@ -453,6 +459,7 @@ impl Gb {
     // where the boot ROM leaves the stack.  The rest is zero because the
     // verification harness overwrites it from a real machine's state anyway.
     fn new(rom: Vec<u8>, extram: Vec<u8>) -> Gb {
+        let rom: Arc<[u8]> = rom.into();
         Gb {
             rom,
             rom1: 0,
@@ -2096,6 +2103,7 @@ impl Gb {
 // banner or the harness swallows the window code.
 // -----------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Sgb {
     // Whether the machine answers as an SGB at all.  Off in the harness, so
     // every verification tape runs exactly the machine it always ran.
@@ -2429,23 +2437,289 @@ fn sgb_rgb(c: u16) -> u32 {
 }
 
 // -----------------------------------------------------------------------------
-// The window.  Everything from here to the audio banner is winit and pixels
-// boilerplate -- keyboard in, frame buffer out -- and none of it is emulation.
+// The window.  Everything from here to the audio banner is the player's side of
+// the emulator -- keyboard, sound device, save states, the overlay -- and none
+// of it is emulation.
 //
 // It is also the one part of this file that no tape measures: verify/mkharness.py
 // cuts the file from `struct App` to the audio banner, so the harness never sees
 // it.  It compiles, and that is the whole of its coverage.  A change here has to
 // be checked by running the emulator and looking at it.
+//
+// The design rule for everything below: it should be good with no configuration
+// at all.  There is no settings menu, no config file and no key rebinding.  The
+// pause screen lists every key there is, which is the whole of the manual.
 // -----------------------------------------------------------------------------
+
+// How much sound to keep queued ahead of the sound card.  This is the audio
+// latency, and -- because the emulator produces a frame's picture and a frame's
+// sound in the same breath, then shows the picture at once -- it is also how far
+// ahead of the sound the picture runs.  It used to be the size of the whole ring
+// buffer, a measured 92 ms, which is enough to hear a menu blip land after the
+// cursor has already moved.  Two frames is under the threshold where anyone can
+// tell, and the ring is five times this, so a late frame still costs nothing.
+const AUDIO_LATENCY_MS: usize = 40;
+
+// Left shift runs this many frames per drawn one.  The emulator itself manages
+// about fifteen times real time on one core, so this is comfortable rather than
+// ambitious -- fast enough to skip a route, slow enough not to overshoot a menu.
+const FAST_FORWARD: usize = 5;
+
+// Rewind keeps a snapshot every sixth frame and plays them back one per drawn
+// frame, so holding Q runs the game backwards at six times speed and lands on a
+// tenth of a second.  A snapshot is the whole machine -- measured at 286 KB, two
+// thirds of which is the two screen-sized pixel buffers -- so the count is what
+// sets the memory: 200 of them is twenty seconds of history for 57 MB, against a
+// 131 MB floor that the GPU stack costs before any of this.  Twenty seconds is
+// enough to take back any single mistake, which is all rewind is for.
+const REWIND_EVERY: u32 = 6;
+const REWIND_STATES: usize = 200;
+
+// Toasts sit in the corner for a second and a half.
+const TOAST_FRAMES: u32 = 90;
+
+// The sound device, and the lock-free ring the emulator feeds it through.
+struct Audio {
+    _stream: cpal::Stream,
+    ring: rtrb::Producer<f32>,
+    rate: u32,
+}
 
 struct App {
     gb: Gb,
+    rom: Arc<[u8]>,
     window: Option<Arc<Window>>,
     pixels: Option<Pixels<'static>>,
-    alt: bool,
-    fast: bool,
-    _audio: Option<cpal::Stream>,
+    audio: Option<Audio>,
     sav: File,
+    // The composed 160x144 picture: the game, plus anything the overlay put on
+    // top of it, in the RGBA bytes the surface wants.
+    frame: Vec<u8>,
+
+    // Modifier state, and the buttons the keyboard is actually holding down.
+    // `held` is separate from `gb.keys` because turbo has to be able to let go
+    // of a button the player is still pressing.
+    alt: bool,
+    ctrl: bool,
+    held: [bool; 8],
+    turbo: [bool; 2], // B, A
+    phase: u32,
+
+    fast: bool,
+    rewinding: bool,
+    paused: bool,
+
+    slots: [Option<Box<Gb>>; 4],
+    rewind: VecDeque<Box<Gb>>,
+    since_snapshot: u32,
+
+    toast: String,
+    toast_left: u32,
+    shots: u32,
+}
+
+// monogram, by datagoblin -- https://datagoblin.itch.io/monogram, CC0.  The
+// source is monogram-bitmap.json in the repository root; this is the printable
+// ASCII of it, five columns wide and nine rows tall, one bit per pixel with the
+// low bit leftmost.  It is inlined rather than loaded so that the emulator stays
+// one file and one binary with nothing to install beside it.
+const FONT: [[u8; 9]; 95] = [
+    [0,0,0,0,0,0,0,0,0],[4,4,4,4,4,0,4,0,0],[10,10,10,0,0,0,0,0,0],[0,10,31,10,10,31,10,0,0],[4,30,5,14,20,15,4,0,0],
+    [17,17,8,4,2,17,17,0,0],[6,9,9,30,9,9,22,0,0],[4,4,4,0,0,0,0,0,0],[8,4,4,4,4,4,8,0,0],[2,4,4,4,4,4,2,0,0],
+    [0,4,21,14,21,4,0,0,0],[0,4,4,31,4,4,0,0,0],[0,0,0,0,0,4,4,2,0],[0,0,0,31,0,0,0,0,0],[0,0,0,0,0,4,4,0,0],
+    [16,16,8,4,2,1,1,0,0],[14,17,25,21,19,17,14,0,0],[4,6,4,4,4,4,31,0,0],[14,17,16,8,4,2,31,0,0],[14,17,16,12,16,17,14,0,0],
+    [18,18,17,31,16,16,16,0,0],[31,1,15,16,16,17,14,0,0],[14,1,1,15,17,17,14,0,0],[31,16,16,8,4,4,4,0,0],[14,17,17,14,17,17,14,0,0],
+    [14,17,17,30,16,17,14,0,0],[0,4,4,0,0,4,4,0,0],[0,4,4,0,0,4,4,2,0],[0,24,6,1,6,24,0,0,0],[0,0,31,0,31,0,0,0,0],
+    [0,3,12,16,12,3,0,0,0],[14,17,16,8,4,0,4,0,0],[14,25,21,21,25,1,14,0,0],[14,17,17,17,31,17,17,0,0],[15,17,17,15,17,17,15,0,0],
+    [14,17,1,1,1,17,14,0,0],[15,17,17,17,17,17,15,0,0],[31,1,1,15,1,1,31,0,0],[31,1,1,15,1,1,1,0,0],[14,17,1,29,17,17,14,0,0],
+    [17,17,17,31,17,17,17,0,0],[31,4,4,4,4,4,31,0,0],[16,16,16,16,17,17,14,0,0],[17,9,5,3,5,9,17,0,0],[1,1,1,1,1,1,31,0,0],
+    [17,27,21,17,17,17,17,0,0],[17,17,19,21,25,17,17,0,0],[14,17,17,17,17,17,14,0,0],[15,17,17,15,1,1,1,0,0],[14,17,17,17,17,17,14,24,0],
+    [15,17,17,15,17,17,17,0,0],[14,17,1,14,16,17,14,0,0],[31,4,4,4,4,4,4,0,0],[17,17,17,17,17,17,14,0,0],[17,17,17,17,10,10,4,0,0],
+    [17,17,17,17,21,27,17,0,0],[17,17,10,4,10,17,17,0,0],[17,17,10,4,4,4,4,0,0],[31,16,8,4,2,1,31,0,0],[12,4,4,4,4,4,12,0,0],
+    [1,1,2,4,8,16,16,0,0],[6,4,4,4,4,4,6,0,0],[4,10,17,0,0,0,0,0,0],[0,0,0,0,0,0,31,0,0],[2,4,0,0,0,0,0,0,0],
+    [0,0,30,17,17,17,30,0,0],[1,1,15,17,17,17,15,0,0],[0,0,14,17,1,17,14,0,0],[16,16,30,17,17,17,30,0,0],[0,0,14,17,31,1,14,0,0],
+    [12,18,2,15,2,2,2,0,0],[0,0,30,17,17,17,30,16,14],[1,1,15,17,17,17,17,0,0],[4,0,6,4,4,4,31,0,0],[16,0,24,16,16,16,16,17,14],
+    [1,1,17,9,7,9,17,0,0],[3,2,2,2,2,2,28,0,0],[0,0,15,21,21,21,21,0,0],[0,0,15,17,17,17,17,0,0],[0,0,14,17,17,17,14,0,0],
+    [0,0,15,17,17,17,15,1,1],[0,0,30,17,17,17,30,16,16],[0,0,13,19,1,1,1,0,0],[0,0,30,1,14,16,15,0,0],[2,2,15,2,2,2,28,0,0],
+    [0,0,17,17,17,17,30,0,0],[0,0,17,17,17,10,4,0,0],[0,0,17,17,21,21,10,0,0],[0,0,17,10,4,10,17,0,0],[0,0,17,17,17,17,30,16,14],
+    [0,0,31,8,4,2,31,0,0],[8,4,4,2,4,4,8,0,0],[4,4,4,4,4,4,4,0,0],[2,4,4,8,4,4,2,0,0],[0,0,18,13,0,0,0,0,0],
+];
+
+// Five columns and nine rows of ink, one blank column between characters and
+// one blank row between lines.  That is 26 characters across the panel and 14
+// lines down it, which is what the pause screen is laid out for.
+const GLYPH_W: i32 = 5;
+const ADVANCE: i32 = 6;
+const LINE: i32 = 9;
+
+impl App {
+    // --- drawing ----------------------------------------------------------
+    // Everything the overlay draws goes straight into the 160x144 buffer the
+    // game drew, before it is scaled up.  That is the point: the text is made of
+    // the same pixels as the game and is magnified by the same integer factor,
+    // so it stays crisp and looks like it belongs to the machine rather than to
+    // the desktop.
+
+    fn dot(buf: &mut [u8], x: i32, y: i32, c: [u8; 3]) {
+        if (0..160).contains(&x) && (0..144).contains(&y) {
+            let i = (y as usize * 160 + x as usize) * 4;
+            buf[i..i + 3].copy_from_slice(&c);
+        }
+    }
+
+    fn box_fill(buf: &mut [u8], x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                Self::dot(buf, xx, yy, c);
+            }
+        }
+    }
+
+    // Text with a one-pixel drop shadow, so it stays legible over both a dark
+    // cave and a white menu without anything having to know which it is over.
+    fn text(buf: &mut [u8], x: i32, y: i32, s: &str, c: [u8; 3]) {
+        for pass in 0..2 {
+            let (ox, oy, col) = if pass == 0 { (1, 1, [0, 0, 0]) } else { (0, 0, c) };
+            for (i, ch) in s.bytes().enumerate() {
+                let g = FONT[(ch.clamp(32, 126) - 32) as usize];
+                for (row, bits) in g.iter().enumerate() {
+                    for col_i in 0..GLYPH_W {
+                        if bits >> col_i & 1 != 0 {
+                            let px = x + i as i32 * ADVANCE + col_i + ox;
+                            Self::dot(buf, px, y + row as i32 + oy, col);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_w(s: &str) -> i32 {
+        s.len() as i32 * ADVANCE - 1
+    }
+
+    fn say(&mut self, msg: impl Into<String>) {
+        self.toast = msg.into();
+        self.toast_left = TOAST_FRAMES;
+    }
+
+    // The pause screen, which is also the manual.  Anything the emulator can do
+    // is on it; there is nowhere else to look.
+    fn draw_pause(buf: &mut [u8]) {
+        for px in buf.as_chunks_mut::<4>().0 {
+            for ch in &mut px[..3] {
+                *ch /= 5;
+            }
+        }
+        const KEYS: [(&str, &str); 14] = [
+            ("WASD", "MOVE"),
+            ("K  J", "A  B"),
+            ("ENTER", "START"),
+            ("BKSPACE", "SELECT"),
+            ("SHIFT", "FAST FORWARD"),
+            ("I  U", "TURBO A  B"),
+            ("Q", "REWIND"),
+            ("F1-F4", "SAVE STATE"),
+            ("1-4", "LOAD STATE"),
+            ("C", "COLOUR MODE"),
+            ("F12", "SCREENSHOT"),
+            ("ALT+ENT", "FULLSCREEN"),
+            ("CTRL+R", "RESET"),
+            ("ESC", "RESUME"),
+        ];
+        Self::text(buf, (160 - Self::text_w("PAUSED")) / 2, 1, "PAUSED", [255, 255, 255]);
+        for (i, (key, what)) in KEYS.iter().enumerate() {
+            let y = 12 + i as i32 * LINE;
+            Self::text(buf, 5, y, key, [255, 214, 92]);
+            Self::text(buf, 5 + 8 * ADVANCE, y, what, [230, 230, 230]);
+        }
+    }
+
+    fn draw_overlay(&mut self, buf: &mut [u8]) {
+        if self.paused {
+            Self::draw_pause(buf);
+            return;
+        }
+        // A corner marker while a speed key is held, so it is never a mystery
+        // why the game is behaving strangely.
+        let mark = if self.rewinding {
+            Some("<<")
+        } else if self.fast {
+            Some(">>")
+        } else {
+            None
+        };
+        if let Some(m) = mark {
+            Self::box_fill(buf, 148, 2, 11, 11, [16, 16, 16]);
+            Self::text(buf, 150, 3, m, [255, 214, 92]);
+        }
+        if self.toast_left > 0 {
+            let w = Self::text_w(&self.toast);
+            Self::box_fill(buf, 2, 130, w + 6, 12, [16, 16, 16]);
+            Self::text(buf, 5, 132, &self.toast, [255, 255, 255]);
+        }
+    }
+}
+
+impl App {
+    // --- the things the keys do ------------------------------------------
+
+    fn save_state(&mut self, slot: usize) {
+        self.slots[slot] = Some(Box::new(self.gb.clone()));
+        self.say(format!("SAVED STATE {}", slot + 1));
+    }
+
+    fn load_state(&mut self, slot: usize) {
+        match &self.slots[slot] {
+            Some(state) => {
+                self.gb.clone_from(state);
+                // The state carries its own cartridge RAM, so the file on disk
+                // is now out of date with the machine.  Say so and it is written
+                // back at the end of this frame.
+                self.gb.sram_dirty = true;
+                self.rewind.clear();
+                self.say(format!("LOADED STATE {}", slot + 1));
+            }
+            None => self.say(format!("STATE {} IS EMPTY", slot + 1)),
+        }
+    }
+
+    fn reset(&mut self) {
+        let extram = std::mem::take(&mut self.gb.extram);
+        self.gb = Gb::new(self.rom.to_vec(), extram);
+        self.gb.sgb.on = true;
+        self.rewind.clear();
+        self.say("RESET");
+    }
+
+    fn screenshot(&mut self) {
+        let name = loop {
+            self.shots += 1;
+            let n = format!("shot-{:03}.png", self.shots);
+            if !std::path::Path::new(&n).exists() {
+                break n;
+            }
+        };
+        match write_png(&name, &self.gb.screen) {
+            Ok(()) => self.say(format!("SAVED {name}")),
+            Err(_) => self.say("COULD NOT SAVE SHOT"),
+        }
+    }
+
+    // Buttons the machine should see this frame: what the keyboard is holding,
+    // plus whatever turbo is pulsing.  Two frames on and two off is about
+    // fifteen presses a second, which is faster than anyone mashes and slow
+    // enough that Blue's text engine registers every one of them.
+    fn apply_keys(&mut self) {
+        let mut k = self.held;
+        let on = self.phase % 4 < 2;
+        for (i, key) in [(0usize, 7usize), (1, 6)] {
+            if self.turbo[i] && on {
+                k[key] = true;
+            }
+        }
+        self.gb.set_keys(k);
+    }
 }
 
 impl ApplicationHandler for App {
@@ -2457,8 +2731,12 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("pokegb")
+            // Five times the Game Boy's panel, which is a good size on a 1080p
+            // desktop.  Resizable, but never below one-to-one -- `pixels` scales
+            // by whole numbers only, so every size in between letterboxes to the
+            // largest whole multiple that fits and the pixels stay square.
             .with_inner_size(PhysicalSize::new(800, 720))
-            .with_resizable(false);
+            .with_min_inner_size(PhysicalSize::new(160, 144));
         let window = Arc::new(event_loop.create_window(attrs).unwrap());
         let size = window.inner_size();
         let surface = SurfaceTexture::new(size.width, size.height, window.clone());
@@ -2466,9 +2744,7 @@ impl ApplicationHandler for App {
         self.window = Some(window);
     }
 
-    // Keyboard: WASD is the pad, Enter is Start, Backspace is Select, K and J
-    // are A and B.  Left shift fast-forwards, C toggles the SGB colours, and
-    // alt+Enter goes full screen.
+    // Every key there is, in the order the pause screen lists them.
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -2481,39 +2757,100 @@ impl ApplicationHandler for App {
                 }
             }
 
-            WindowEvent::ModifiersChanged(modifiers) => self.alt = modifiers.state().alt_key(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.alt = modifiers.state().alt_key();
+                self.ctrl = modifiers.state().control_key();
+            }
 
             // A key released while the window is unfocused never reaches us, so
             // don't leave it stuck down.
             WindowEvent::Focused(false) => {
-                self.gb.set_keys([false; 8]);
+                self.held = [false; 8];
+                self.turbo = [false; 2];
                 self.alt = false;
+                self.ctrl = false;
                 self.fast = false;
+                self.rewinding = false;
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
+                let down = event.state == ElementState::Pressed;
+                let tap = down && !event.repeat;
                 if let PhysicalKey::Code(code) = event.physical_key {
                     // Only the press is swallowed.  Swallowing the release too
                     // leaves Start held down when alt is taken after Enter.
-                    if code == KeyCode::Enter && self.alt && event.state == ElementState::Pressed {
-                        if !event.repeat && let Some(window) = &self.window {
+                    if code == KeyCode::Enter && self.alt && down {
+                        if tap && let Some(window) = &self.window {
                             let full = window.fullscreen().is_none();
                             window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
                         }
                         return;
                     }
-                    if code == KeyCode::ShiftLeft {
-                        self.fast = event.state == ElementState::Pressed;
+                    if code == KeyCode::KeyR && self.ctrl {
+                        if tap {
+                            self.reset();
+                        }
                         return;
                     }
-                    // C switches between the colours the game sent over the SGB
-                    // link and the single palette a GBC or GBA boot ROM picks
-                    // from the title.  The machine is an SGB either way, so the
-                    // game has already sent its palettes and the switch is
-                    // nothing but which of the two gets drawn.
-                    if code == KeyCode::KeyC {
-                        if event.state == ElementState::Pressed && !event.repeat {
-                            self.gb.sgb.show = !self.gb.sgb.show;
+                    match code {
+                        KeyCode::Escape => {
+                            if tap {
+                                self.paused = !self.paused;
+                            }
+                            return;
+                        }
+                        KeyCode::ShiftLeft => {
+                            self.fast = down;
+                            return;
+                        }
+                        KeyCode::KeyQ => {
+                            self.rewinding = down;
+                            return;
+                        }
+                        KeyCode::KeyU => {
+                            self.turbo[0] = down;
+                            return;
+                        }
+                        KeyCode::KeyI => {
+                            self.turbo[1] = down;
+                            return;
+                        }
+                        // C switches between the colours the game sent over the
+                        // SGB link and the single palette a GBC or GBA boot ROM
+                        // picks from the title.  The machine is an SGB either
+                        // way, so the game has already sent its palettes and the
+                        // switch is nothing but which of the two gets drawn.
+                        KeyCode::KeyC => {
+                            if tap {
+                                self.gb.sgb.show = !self.gb.sgb.show;
+                                let m = if self.gb.sgb.show { "SUPER GAME BOY" } else { "GAME BOY COLOR" };
+                                self.say(m);
+                            }
+                            return;
+                        }
+                        KeyCode::F12 => {
+                            if tap {
+                                self.screenshot();
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                    // F1 to F4 write a save state, 1 to 4 read one back.  They
+                    // live in memory only and are gone when the window closes --
+                    // the cartridge's own battery save, which Blue writes and
+                    // this emulator keeps in rom.sav, is the one that persists.
+                    let fkeys = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4];
+                    let nkeys = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4];
+                    if let Some(i) = fkeys.iter().position(|k| *k == code) {
+                        if tap {
+                            self.save_state(i);
+                        }
+                        return;
+                    }
+                    if let Some(i) = nkeys.iter().position(|k| *k == code) {
+                        if tap {
+                            self.load_state(i);
                         }
                         return;
                     }
@@ -2528,50 +2865,13 @@ impl ApplicationHandler for App {
                         KeyCode::KeyJ => 7,
                         _ => return,
                     };
-                    let mut k = self.gb.keys;
-                    k[key] = event.state == ElementState::Pressed;
-                    self.gb.set_keys(k);
+                    self.held[key] = down;
                 }
             }
 
             WindowEvent::RedrawRequested => {
-                // Audio paces the emulator: one frame for every frame's worth of
-                // room in the ring buffer.  Without audio, one per vsync.  Fast
-                // mode runs five and shows the last.
-                let mut frames = 1;
-                if self.fast {
-                    frames = 5;
-                } else if let Some(out) = &self.gb.apu.out {
-                    // A frame is 70224 T-cycles, which is 59.727 Hz, not 60: at
-                    // 48 kHz it produces 1607 samples, not 1600.  Dividing by the
-                    // 60 Hz figure paced the emulator 0.46% fast, so the ring
-                    // crept full and pushes started being dropped.
-                    frames = out.slots() * CLOCK as usize
-                        / (70224 * 2 * self.gb.apu.sample_rate as usize);
-                }
-                for _ in 0..frames {
-                    self.gb.run_until_present();
-                }
-                // The game writes save RAM only when it is actually saving, so
-                // this fires a handful of times per save and never otherwise.
-                if self.gb.sram_dirty {
-                    self.gb.sram_dirty = false;
-                    let ok = self.sav.rewind().is_ok()
-                        && self.sav.write_all(&self.gb.extram).is_ok()
-                        && self.sav.set_len(32768).is_ok();
-                    if !ok {
-                        eprintln!("could not write rom.sav");
-                    }
-                }
-                if let (Some(pixels), Some(window)) = (&mut self.pixels, &self.window) {
-                    for (dst, src) in pixels.frame_mut().as_chunks_mut::<4>().0.iter_mut().zip(&self.gb.screen) {
-                        dst.copy_from_slice(&src.to_le_bytes());
-                    }
-                    if let Err(e) = pixels.render() {
-                        eprintln!("render: {e}");
-                    }
-                    window.request_redraw();
-                }
+                self.advance();
+                self.present();
             }
 
             _ => {}
@@ -2579,29 +2879,251 @@ impl ApplicationHandler for App {
     }
 }
 
+impl App {
+    // --- the frame loop ---------------------------------------------------
+
+    // How many frames to emulate before showing the next one.  Paused: none.
+    // Rewinding: none, because the picture comes out of the history instead.
+    // Fast-forwarding: a fixed handful.  Otherwise: however many it takes to
+    // top the sound back up to AUDIO_LATENCY_MS, which is what keeps the
+    // emulator running at exactly the speed of the sound card's clock rather
+    // than the speed of the monitor.
+    fn frames_due(&self) -> usize {
+        if self.paused || self.rewinding {
+            return 0;
+        }
+        if self.fast {
+            return FAST_FORWARD;
+        }
+        match &self.audio {
+            Some(audio) => {
+                let cap = audio.rate as usize / 5;
+                let target = audio.rate as usize * AUDIO_LATENCY_MS / 1000 * 2;
+                let queued = cap - audio.ring.slots();
+                // Whole frames only; the remainder is picked up next time.
+                target.saturating_sub(queued) * CLOCK as usize
+                    / (70224 * 2 * audio.rate as usize)
+            }
+            // No sound device, so there is no clock to follow but the monitor's.
+            // This is the one path where the emulator's speed is whatever the
+            // display's refresh rate happens to be.
+            None => 1,
+        }
+    }
+
+    fn advance(&mut self) {
+        self.phase = self.phase.wrapping_add(1);
+        self.toast_left = self.toast_left.saturating_sub(1);
+
+        if self.rewinding && let Some(state) = self.rewind.pop_back() {
+            self.gb.clone_from(&state);
+            self.gb.sram_dirty = true;
+        }
+
+        for _ in 0..self.frames_due() {
+            self.apply_keys();
+            self.gb.run_until_present();
+            self.since_snapshot += 1;
+            if self.since_snapshot >= REWIND_EVERY {
+                self.since_snapshot = 0;
+                if self.rewind.len() == REWIND_STATES {
+                    // Reuse the oldest snapshot's allocations rather than
+                    // freeing and allocating a quarter of a megabyte per frame.
+                    let mut old = self.rewind.pop_front().unwrap();
+                    (*old).clone_from(&self.gb);
+                    self.rewind.push_back(old);
+                } else {
+                    self.rewind.push_back(Box::new(self.gb.clone()));
+                }
+            }
+        }
+
+        // Fast-forwarding and rewinding produce sound at the wrong speed, which
+        // is unpleasant rather than informative, so it is thrown away and the
+        // ring runs dry into silence.  Pausing does the same by producing none.
+        if self.fast || self.rewinding {
+            self.gb.apu.out.clear();
+        } else if let Some(audio) = &mut self.audio {
+            // Left and right have to move together: the callback pops them in
+            // pairs, so dropping one of a pair would swap the speakers for the
+            // rest of the run.  There is always room, because `frames_due` only
+            // ever asks for what fits.
+            for pair in self.gb.apu.out.as_chunks::<2>().0 {
+                if audio.ring.slots() < 2 {
+                    break;
+                }
+                let _ = audio.ring.push(pair[0]);
+                let _ = audio.ring.push(pair[1]);
+            }
+            self.gb.apu.out.clear();
+        }
+
+        // The game only writes save RAM when it is actually saving, so this
+        // fires a handful of times per save and never otherwise.
+        if self.gb.sram_dirty {
+            self.gb.sram_dirty = false;
+            let ok = self.sav.rewind().is_ok()
+                && self.sav.write_all(&self.gb.extram).is_ok()
+                && self.sav.set_len(32768).is_ok();
+            if !ok {
+                eprintln!("could not write rom.sav");
+            }
+        }
+    }
+
+    fn present(&mut self) {
+        // Compose into our own buffer rather than straight into the surface:
+        // the overlay reads the emulator's state while it draws, and the
+        // surface's buffer is borrowed out of `self.pixels`.  Taking the frame
+        // out of `self` for the duration is what lets both happen at once.
+        let mut frame = std::mem::take(&mut self.frame);
+        for (dst, src) in frame.as_chunks_mut::<4>().0.iter_mut().zip(&self.gb.screen) {
+            dst.copy_from_slice(&src.to_le_bytes());
+        }
+        self.draw_overlay(&mut frame);
+        self.frame = frame;
+
+        if let (Some(pixels), Some(window)) = (&mut self.pixels, &self.window) {
+            pixels.frame_mut().copy_from_slice(&self.frame);
+            if let Err(e) = pixels.render() {
+                eprintln!("render: {e}");
+            }
+            window.request_redraw();
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Screenshots.
+//
+// A PNG, written by hand.  It would be one more dependency and about forty
+// crates to do this with an image library, for a file format whose uncompressed
+// form is this short: a signature, three chunks, and a zlib stream that is
+// allowed to consist entirely of stored -- literally, uncompressed -- blocks.
+// The result is a perfectly ordinary PNG that every viewer reads; it is simply
+// bigger than it needs to be, which for one screenshot nobody notices.
+//
+// The image is written at four times the Game Boy's size, by whole pixels, so it
+// looks right pasted anywhere without being blurry and can still be scaled back
+// down to the exact original.
+// -----------------------------------------------------------------------------
+
+const SHOT_SCALE: usize = 4;
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB88320 & (!(crc & 1)).wrapping_add(1));
+        }
+    }
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    b << 16 | a
+}
+
+fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    let mut with_kind = kind.to_vec();
+    with_kind.extend_from_slice(body);
+    out.extend_from_slice(&with_kind);
+    out.extend_from_slice(&crc32(&with_kind).to_be_bytes());
+}
+
+fn write_png(path: &str, screen: &[u32; 23040]) -> std::io::Result<()> {
+    let (w, h) = (160 * SHOT_SCALE, 144 * SHOT_SCALE);
+
+    // Scanlines, each introduced by a filter byte -- 0, meaning "stored as is".
+    let mut raw = Vec::with_capacity(h * (w * 3 + 1));
+    for y in 0..h {
+        raw.push(0);
+        for x in 0..w {
+            let px = screen[y / SHOT_SCALE * 160 + x / SHOT_SCALE];
+            raw.extend_from_slice(&[px as u8, (px >> 8) as u8, (px >> 16) as u8]);
+        }
+    }
+
+    // A zlib stream of stored deflate blocks: two header bytes, then for each
+    // block a final-flag byte and the length twice, once inverted.
+    let mut z = vec![0x78, 0x01];
+    for (i, block) in raw.chunks(65535).enumerate() {
+        let last = (i + 1) * 65535 >= raw.len();
+        z.push(last as u8);
+        z.extend_from_slice(&(block.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
+        z.extend_from_slice(block);
+    }
+    z.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8 bits a channel, truecolour
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &z);
+    chunk(&mut png, b"IEND", &[]);
+    fs::write(path, png)
+}
+
 fn main() {
-    // No boot ROM: `Gb::new` starts the machine in the state a real one is in
-    // by the time the logo has scrolled and control reaches 0x100.
-    let rom = fs::read("rom.gb").expect("no rom.gb in the working directory");
-    // The cartridge's battery-backed RAM lives in rom.sav.  A file that does not
-    // exist yet, or is the wrong length, is padded with zeros -- the same bytes
-    // an empty save has always started from here -- and Blue's own checksum then
-    // fails and it offers a new game.
+    // The ROM to play, and beside it the save file for it.  With no argument it
+    // is rom.gb in the working directory, which is how this has always started.
+    let path = std::env::args().nth(1).unwrap_or_else(|| "rom.gb".into());
+    let rom = fs::read(&path).unwrap_or_else(|e| panic!("could not read {path}: {e}"));
+    let sav_path = std::path::Path::new(&path).with_extension("sav");
+
+    // The cartridge's battery-backed RAM.  A file that does not exist yet, or is
+    // the wrong length, is padded with zeros -- Blue's own checksum then fails
+    // and it offers a new game.
     let sav = OpenOptions::new()
         .read(true).write(true).create(true).truncate(false)
-        .open("rom.sav").unwrap();
-    let mut extram = fs::read("rom.sav").unwrap_or_default();
+        .open(&sav_path).unwrap();
+    let mut extram = fs::read(&sav_path).unwrap_or_default();
     extram.resize(32768, 0);
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
+    // No boot ROM: `Gb::new` starts the machine in the state a real one is in
+    // by the time the logo has scrolled and control reaches 0x100.
     let mut gb = Gb::new(rom, extram);
     // Blue asks whether it is on an SGB once, during its own init, and colours
     // the whole run on the answer -- so this is set here rather than behind the
     // toggle, and C only picks which palettes get drawn.
     gb.sgb.on = true;
     let audio = audio_start(&mut gb.apu);
-    let mut app = App { gb, window: None, pixels: None, alt: false, fast: false, _audio: audio, sav };
+    let rom = gb.rom.clone();
+    let mut app = App {
+        gb,
+        rom,
+        window: None,
+        pixels: None,
+        audio,
+        sav,
+        frame: vec![0; 160 * 144 * 4],
+        alt: false,
+        ctrl: false,
+        held: [false; 8],
+        turbo: [false; 2],
+        phase: 0,
+        fast: false,
+        rewinding: false,
+        paused: false,
+        slots: [const { None }; 4],
+        rewind: VecDeque::with_capacity(REWIND_STATES),
+        since_snapshot: 0,
+        toast: String::new(),
+        toast_left: 0,
+        shots: 0,
+    };
     event_loop.run_app(&mut app).unwrap();
 }
 
@@ -2730,7 +3252,7 @@ struct Square {
     just_reloaded: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Wave {
     enable: bool, // NR30
     pulse_length: u16,
@@ -2743,7 +3265,7 @@ struct Wave {
     just_read: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Noise {
     pulse_length: u16,
     length_enabled: bool,
@@ -2762,6 +3284,7 @@ struct Noise {
 }
 
 #[derive(Default)]
+#[derive(Clone)]
 struct Apu {
     enabled: bool,
     prev_cycles: u16,
@@ -2793,7 +3316,11 @@ struct Apu {
     sum_count: u32,
     highpass: [f32; 2],
     highpass_rate: f32,
-    out: Option<rtrb::Producer<f32>>,
+    // Rendered samples, interleaved left/right, waiting to be taken away.  The
+    // APU only fills this when `sample_rate` is set, and whoever set it is
+    // expected to drain it every frame -- the window layer does, and so does the
+    // harness's PG_WAV.  Nothing here bounds it, because nothing needs to.
+    out: Vec<f32>,
 }
 
 impl Gb {
@@ -3671,7 +4198,7 @@ impl Gb {
     // Everything the APU forgets when it is powered off, which is everything
     // except where the emulator has caught up to and the output mixer's state.
     fn apu_clear(&mut self) {
-        let old = std::mem::take(&mut self.apu);
+        let mut old = std::mem::take(&mut self.apu);
         self.apu = Apu {
             prev_cycles: old.prev_cycles,
             odd: old.odd,
@@ -3681,7 +4208,7 @@ impl Gb {
             sum_count: old.sum_count,
             highpass: old.highpass,
             highpass_rate: old.highpass_rate,
-            out: old.out,
+            out: std::mem::take(&mut old.out),
             ..Default::default()
         };
     }
@@ -3728,19 +4255,11 @@ impl Gb {
         self.apu.sample_cycles += self.apu.sample_rate;
         if self.apu.sample_cycles >= CLOCK {
             self.apu.sample_cycles -= CLOCK;
-            // The consumer pops left then right, so dropping one half of a pair
-            // swaps the channels for the rest of the run.  Room for both or
-            // neither; full means fast mode, where dropping is what we want.
-            let room = self.apu.out.as_ref().is_none_or(|out| out.slots() >= 2);
             for side in 0..2 {
                 let level = self.apu.sum[side] / self.apu.sum_count as f32 / (15.0 * 8.0 * 8.0);
                 let filtered = level - self.apu.highpass[side];
                 self.apu.highpass[side] = level - (level - self.apu.highpass[side]) * self.apu.highpass_rate;
-                if let Some(out) = &mut self.apu.out
-                    && room
-                {
-                    let _ = out.push(filtered);
-                }
+                self.apu.out.push(filtered);
             }
             self.apu.sum = [0.0; 2];
             self.apu.sum_count = 0;
@@ -3749,19 +4268,22 @@ impl Gb {
 }
 
 
-// Opens the default output device and hands the APU a ring buffer feeding it.
 // The emulator runs in the window's thread and the sound card pulls from its
-// own, so they meet in a lock-free ring: `apu_output` pushes samples in, the
-// callback below pops them out.  How full it is also paces the emulator -- see
-// RedrawRequested above.  Everything here returns None rather than failing, so
-// a machine with no sound device still runs the game.
-fn audio_start(apu: &mut Apu) -> Option<cpal::Stream> {
+// own, so they meet in a lock-free ring: the window layer pushes the samples the
+// APU staged, the callback below pops them out.  How full the ring is also paces
+// the emulator, and *how full it is kept* is the audio latency -- see `Audio`
+// and RedrawRequested above.  Everything here returns None rather than failing,
+// so a machine with no sound device still runs the game.
+fn audio_start(apu: &mut Apu) -> Option<Audio> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_output_device()?;
     let config = device.supported_output_configs().ok()?.find(|c| c.sample_format() == cpal::SampleFormat::F32)?;
     let rate = 48000.clamp(config.min_sample_rate(), config.max_sample_rate());
     let config = config.with_sample_rate(rate);
     let channels = config.channels() as usize;
+    // A tenth of a second of headroom.  Only a fraction of it is ever used --
+    // AUDIO_LATENCY_MS is what the pacing actually keeps in there -- and the
+    // rest is slack for a late frame, so a stutter costs nothing.
     let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(rate as usize / 5);
     let stream = device
         .build_output_stream(
@@ -3782,6 +4304,5 @@ fn audio_start(apu: &mut Apu) -> Option<cpal::Stream> {
     stream.play().ok()?;
     apu.sample_rate = rate;
     apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / rate as f64) as f32;
-    apu.out = Some(producer);
-    Some(stream)
+    Some(Audio { _stream: stream, ring: producer, rate })
 }

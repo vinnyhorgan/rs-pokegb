@@ -24,7 +24,7 @@ static mut TICK: u64 = 0;
 static mut PREV: [u8; 4] = [0; 4];
 static mut APULOG: Option<std::io::BufWriter<std::fs::File>> = None;
 static mut LCDLOG: Option<std::io::BufWriter<std::fs::File>> = None;
-static mut WAV: Option<(rtrb::Consumer<f32>, std::fs::File)> = None;
+static mut WAV: Option<std::fs::File> = None;
 static mut OUT: Option<std::io::BufWriter<std::io::Stdout>> = None;
 static mut DUMP: Vec<i64> = Vec::new();
 
@@ -599,9 +599,12 @@ fn harness_step(gb: &mut Gb) {
         harness_wide(gb, "X", FRAME, true);
         if SAMPLE_EVERY != 0 && SAMPLE_COUNT < 0 { SAMPLE_COUNT = 0; SAMPLE_INDEX = 0; }
 
-        if let Some((c, f)) = &mut WAV {
+        // The APU stages its samples in gb.apu.out and expects whoever asked
+        // for them to take them away each frame; in the emulator proper that is
+        // the window layer feeding the sound card, and here it is this.
+        if let Some(f) = &mut WAV {
             let mut buf = Vec::new();
-            while let Ok(s) = c.pop() {
+            for s in gb.apu.out.drain(..) {
                 buf.extend_from_slice(&((s * 32767.0) as i16).to_le_bytes());
             }
             f.write_all(&buf).unwrap();
@@ -908,11 +911,9 @@ fn main() {
         }
     }
     if let Ok(w) = std::env::var("PG_WAV") {
-        let (producer, consumer) = rtrb::RingBuffer::<f32>::new(1 << 24);
         gb.apu.sample_rate = 48000;
         gb.apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / 48000.0) as f32;
-        gb.apu.out = Some(producer);
-        unsafe { WAV = Some((consumer, std::fs::File::create(w).unwrap())); }
+        unsafe { WAV = Some(std::fs::File::create(w).unwrap()); }
     }
     loop {
         gb.step();

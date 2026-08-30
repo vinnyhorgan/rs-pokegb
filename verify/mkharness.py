@@ -100,7 +100,7 @@ sub("""                    if addr == 0xFF40 && val & 128 != 0""",
                     if addr == 0xFF40 && val & 128 != 0""")
 
 
-s = ('#![allow(static_mut_refs)]\nuse std::io::Write;\n' + s
+s = ('#![allow(static_mut_refs)]\nuse std::io::Write;\nuse std::sync::Arc;\n' + s
      + open(os.path.join(HERE, 'harness_tail.rs')).read())
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 open(OUT, 'w').write(s)
