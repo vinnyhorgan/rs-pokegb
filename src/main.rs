@@ -1608,10 +1608,24 @@ impl Gb {
                     self.lcd_first = false;
                     self.mode3_end = 0;
                 }
-                // Not shifted, and the one place the two models genuinely differ
-                // in width: SameBoy writes the 0 twice, early and late, and only
-                // a DMG takes the early one.  So 153 stands for four dots on a
-                // DMG and six on an AGB.
+                // Not shifted, and the one place the two models genuinely
+                // differ in width.  LY reads 153 for four dots on a DMG (set at
+                // dot 2, cleared here at 6) and for eight on an AGB (set at dot
+                // 456 by the shift above, cleared here at 8).
+                //
+                // Both numbers are measured, and only the DMG one agrees with a
+                // reading of SameBoy's source.  `display.c`'s line-153 block
+                // writes the 0 twice -- `GB_SLEEP(14, model > CGB_C ? 2 : 4)`,
+                // an early clear only a DMG takes, then `GB_SLEEP(15, model >
+                // CGB_C ? 4 : 2)` and a clear both take -- which reads as four
+                // dots on a DMG and six on an AGB, and six is wrong here.  It
+                // was tried: clearing at 6 puts LY at 0 where SameBoy still has
+                // 153, on six instructions inside block 1 of the movie alone.
+                // The display state machine runs on a divisor of 2 and the AGB
+                // handoff rotates this counter against SameBoy's, so its sleeps
+                // do not convert to dots by inspection -- which is the whole of
+                // `plan.md` 10's warning about deriving a dot from a `GB_SLEEP`.
+                // Do not "simplify" the eight back to a six.
                 if self.ppu_dot == (if self.agb { 8 } else { 6 }) && self.line == 153 {
                     self.io[LY] = 0;
                 }
