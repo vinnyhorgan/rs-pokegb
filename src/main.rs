@@ -3013,11 +3013,11 @@ impl App {
         }
         const KEYS: [(&str, &str); 14] = [
             ("WASD", "MOVE"),
-            ("K  J", "A  B"),
+            ("J  K", "A  B"),
             ("ENTER", "START"),
             ("BKSPACE", "SELECT"),
             ("SHIFT", "FAST FORWARD"),
-            ("I  U", "TURBO A  B"),
+            ("U  I", "TURBO A  B"),
             ("Q", "REWIND"),
             ("F1-F4", "SAVE STATE"),
             ("1-4", "LOAD STATE"),
@@ -3209,7 +3209,7 @@ impl App {
     fn apply_keys(&mut self) {
         let mut k = self.held;
         let on = self.phase % 4 < 2;
-        for (i, key) in [(0usize, 6usize), (1, 7)] {
+        for (i, key) in [(0usize, 7usize), (1, 6)] {
             if self.turbo[i] && on {
                 k[key] = true;
             }
@@ -3394,9 +3394,12 @@ impl ApplicationHandler for App {
                     }
                     // The order is the one `update_joyp` reads the array in,
                     // which is the order the movie files write it: down, up,
-                    // left, right, start, select, B, A.  B before A, and the two
-                    // were the wrong way round here for a while -- the tapes
-                    // drive `set_keys` directly and never see this table.
+                    // left, right, start, select, B, A.  B before A -- so the
+                    // left-hand key of each pair, J and U, is the *A* button,
+                    // which is index 7.  The pause screen and the README both
+                    // had that pair round the wrong way for a while; the tapes
+                    // drive `set_keys` directly and never see this table, so
+                    // nothing here could have caught it.
                     let key = match code {
                         KeyCode::KeyS => 0,
                         KeyCode::KeyW => 1,
@@ -3404,8 +3407,8 @@ impl ApplicationHandler for App {
                         KeyCode::KeyD => 3,
                         KeyCode::Enter => 4,
                         KeyCode::Backspace => 5,
-                        KeyCode::KeyK => 7,
-                        KeyCode::KeyJ => 6,
+                        KeyCode::KeyJ => 7,
+                        KeyCode::KeyK => 6,
                         _ => return,
                     };
                     self.held[key] = down;

@@ -122,10 +122,10 @@ a pause screen that lists every key there is, which is the whole of the manual:
 | | |
 |---|---|
 | W A S D | d-pad |
-| K / J | A / B |
+| J / K | A / B |
 | Enter / Backspace | Start / Select |
 | Shift | 5× speed while held, muted |
-| I / U | turbo A / B while held, 15 presses a second |
+| U / I | turbo A / B while held, 15 presses a second |
 | Q | rewind, 6× backwards through the last 20 seconds |
 | F1 – F4 | save state, to a file beside the ROM |
 | 1 – 4 | load state |
