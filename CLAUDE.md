@@ -1,7 +1,7 @@
 # rs-pokegb — working notes for Claude Code
 
-A single-file Rust Game Boy emulator (`src/main.rs`, ~4400 lines, about a third
-of them comments) that runs Pokémon Blue and nothing else. It is **cycle-identical to SameBoy** on every
+A single-file Rust Game Boy emulator (`src/main.rs`, ~4800 lines, well over a
+quarter of them comments) that runs Pokémon Blue and nothing else. It is **cycle-identical to SameBoy** on every
 observable the harness can name, over a 9500-frame DMG tape and all 317,695
 frames of MrWint's world-record TAS. `plan.md` §0 has the numbers.
 
