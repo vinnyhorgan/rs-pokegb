@@ -2672,6 +2672,11 @@ const REWIND_STATES: usize = 200;
 // Toasts sit in the corner for a second and a half.
 const TOAST_FRAMES: u32 = 90;
 
+// Volume is eleven steps of a squared taper: linear gain sounds like almost
+// nothing happens until the last two steps, and squaring puts the halfway
+// position at a plausible -12 dB.  Step zero is silence, and is the mute.
+const VOLUME_STEPS: i32 = 10;
+
 // The sound device, and the lock-free ring the emulator feeds it through.
 struct Audio {
     _stream: cpal::Stream,
@@ -2712,6 +2717,10 @@ struct App {
 
     fast: bool,
     rewinding: bool,
+    // Zero to VOLUME_STEPS.  Not saved anywhere: there is no config file, and a
+    // volume that comes back at whatever it was three days ago is a worse
+    // default than one that comes back at full.
+    volume: i32,
     paused: bool,
 
     slots: [Option<Box<Gb>>; 4],
@@ -2885,11 +2894,11 @@ impl App {
             ("Q", "REWIND"),
             ("F1-F4", "SAVE STATE"),
             ("1-4", "LOAD STATE"),
+            ("-  =", "VOLUME"),
             ("C", "COLOUR MODE"),
             ("F12", "SCREENSHOT"),
             ("ALT+ENT", "FULLSCREEN"),
             ("CTRL+R", "RESET"),
-            ("ESC", "RESUME"),
         ];
         // Lay the whole thing out from what it actually contains, and centre
         // that, rather than from numbers picked by eye.  The columns were hard
@@ -2906,7 +2915,9 @@ impl App {
         // free and an off-centre panel is not.
         const GUTTER: i32 = 9;
         const TITLE_GAP: i32 = 5;
-        const TITLE: &str = "PAUSED";
+        // The way out is the one thing on here that has to be found without
+        // reading, so it is the heading rather than the fourteenth row.
+        const TITLE: &str = "PAUSED - ESC RESUMES";
 
         let keys_w = KEYS.iter().map(|(k, _)| Self::text_w(k)).max().unwrap();
         let what_w = KEYS.iter().map(|(_, w)| Self::text_w(w)).max().unwrap();
@@ -3162,6 +3173,23 @@ impl ApplicationHandler for App {
                             }
                             return;
                         }
+                        // Minus and equals, which are the same two keys whether
+                        // they are labelled with a plus or not.  Repeats count,
+                        // so holding one runs the volume down or up.
+                        KeyCode::Minus | KeyCode::Equal => {
+                            if down {
+                                let step = if code == KeyCode::Minus { -1 } else { 1 };
+                                self.volume = (self.volume + step).clamp(0, VOLUME_STEPS);
+                                let pct = self.volume * 100 / VOLUME_STEPS;
+                                let m = if self.volume == 0 {
+                                    "MUTED".to_string()
+                                } else {
+                                    format!("VOLUME {pct}%")
+                                };
+                                self.say(m);
+                            }
+                            return;
+                        }
                         KeyCode::F12 => {
                             if tap {
                                 self.screenshot();
@@ -3344,6 +3372,10 @@ impl App {
         if self.fast || self.rewinding {
             self.gb.apu.out.clear();
         } else if let Some(audio) = &mut self.audio {
+            // Volume is applied here, on the way out, and not inside the APU:
+            // the emulator's own samples stay exactly what the tapes compare.
+            let g = self.volume as f32 / VOLUME_STEPS as f32;
+            let gain = g * g;
             // Left and right have to move together: the callback pops them in
             // pairs, so dropping one of a pair would swap the speakers for the
             // rest of the run.  There is always room, because `frames_due` only
@@ -3352,8 +3384,8 @@ impl App {
                 if audio.ring.slots() < 2 {
                     break;
                 }
-                let _ = audio.ring.push(pair[0]);
-                let _ = audio.ring.push(pair[1]);
+                let _ = audio.ring.push(pair[0] * gain);
+                let _ = audio.ring.push(pair[1] * gain);
             }
             self.gb.apu.out.clear();
         }
@@ -3534,6 +3566,7 @@ fn main() {
         phase: 0,
         fast: false,
         rewinding: false,
+        volume: VOLUME_STEPS,
         paused: false,
         slots: [const { None }; 4],
         rewind: VecDeque::with_capacity(REWIND_STATES),
