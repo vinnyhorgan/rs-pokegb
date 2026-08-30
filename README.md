@@ -47,13 +47,15 @@ was: for months every pixel that was not black or white came out slightly off,
 because the 15-bit channels were scaled by bit replication where an SGB uses a
 correction curve. `verify/sgb.sh` is the tape, and every column of it is
 identical — the palettes, the attribute map, the packet receiver, the rendered
-shades and all 9453 colour frames. `plan.md` §8.5 lists the eight faults it
-found, every one of them invisible to the other two tapes.
+shades and all 9453 colour frames. `plan.md` §8.5 lists the nine faults it
+found, every one of them invisible to the other tapes.
 
 ## Accuracy
 
 rs-pokegb is as accurate as SameBoy at running Pokémon Blue, and that is meant
-to be checked rather than believed. Two comparisons, both against SameBoy.
+to be checked rather than believed. Four tapes, all against SameBoy: the two
+below, the Super Game Boy run above, and a second movie described at the end of
+this section.
 
 **A 9500-frame scripted playthrough on DMG** (`verify/walk.txt`: five warps,
 Oak's cutscene, into his lab):
@@ -99,6 +101,13 @@ replacing the renderer with SameBoy's own machine: a seven-state fetcher and
 two pixel FIFOs, stepped one dot at a time. `verify/tas/README.md` has the
 movie, the replay, and the analysis; `plan.md` §4 has the six faults it came
 down through and the dozen things that were tried and did nothing.
+
+**And a second movie**, the Game End Glitch run — 36057 frames that corrupt
+memory and jump into it rather than playing the game. All thirteen columns are
+identical over all 35792 of its sampled frames, and 201,523,200 instructions of
+lockstep under them. It passed on its first run with no change to the emulator
+at all, which is the only evidence here that any of this generalises past the
+one movie it was tuned on.
 
 `verify/README.md` explains the two comparisons, accounts for every difference,
 and shows how to reproduce them:
