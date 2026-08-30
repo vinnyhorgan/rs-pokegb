@@ -1882,10 +1882,20 @@ impl Gb {
             self.cycles = self.cycles.wrapping_add(8);
             self.push(self.pc);
             self.pc = 64;
-        // HALT: burn cycles until something sets a bit in IF.
-        } else if self.halt {
+        // HALT: burn cycles until IF and IE agree on a bit.  That is the wake
+        // condition, and it does not involve IME at all: with interrupts
+        // disabled the processor still comes out of HALT, it simply carries on
+        // at the instruction after it instead of dispatching.  Blue only ever
+        // halts with IME set, so the branch above always fires first and this
+        // one has never run on any tape here -- but a romhack that halts with
+        // interrupts off would wedge the emulator for good, which is what
+        // `halt` costing a machine cycle and clearing on nothing else meant.
+        // Not modelled: the HALT bug, where halting with IME clear and a wake
+        // already pending fails to advance PC past the next opcode.
+        } else if self.halt && self.io[IF] & self.io[IE] & 0x1F == 0 {
             self.tick();
         } else {
+            self.halt = false;
             let opcode = self.fetch8();
             match opcode {
                 0x01 | 0x11 | 0x21 | 0x31 => {
@@ -2144,8 +2154,23 @@ impl Gb {
                     self.tick();
                 }
 
+                0xC7 | 0xCF | 0xD7 | 0xDF | 0xE7 | 0xEF | 0xF7 | 0xFF => {
+                    // RST n -- a one-byte CALL to one of eight fixed addresses
+                    // in the first 64 bytes of the cartridge.  Stock Blue never
+                    // executes one: its eight vectors are `rst $38` padding and
+                    // nothing reaches them.  Romhacks built on the same
+                    // disassembly do, and heavily -- pureRGB puts Bankswitch,
+                    // Predef, DelayFrame, CopyData, PrintText and PlaySound
+                    // behind them and calls them three thousand times -- so the
+                    // cost of leaving this a NOP is a game that runs and does
+                    // nothing.  Sixteen cycles: four for the opcode, twelve in
+                    // `push`, which is what makes it a CALL without an operand.
+                    self.push(self.pc);
+                    self.pc = (opcode & 0x38) as u16;
+                }
+
                 // Everything left over is either an opcode the hardware has no
-                // meaning for, or one Blue never executes -- RST, ADD SP, i8,
+                // meaning for, or one Blue never executes -- ADD SP, i8,
                 // LD (u16), SP, STOP.  Falling through as a NOP is deliberate:
                 // see the scope note in plan.md.
                 _ => {}
