@@ -2731,9 +2731,11 @@ impl Gb {
     // every state file -- and telling the player it is "unreadable" when it is
     // merely from yesterday's binary sends them looking for a corrupt disk.
     //
-    // The length check is also what makes `unpack` safe: it runs only once the
-    // file is known to account for exactly as many bytes as one of ours does.
-    // It cannot tell one game's state from another's -- there is only one game.
+    // None of the three checks can tell one game's state from another's --
+    // there is only one game -- and none of them is what keeps `unpack` inside
+    // the buffer.  `unpack` does that itself: every field is all-or-nothing
+    // against what is left, and the `is_empty` below catches a file that had
+    // fewer bytes than the machine has fields.
     fn load_state(&mut self, bytes: &[u8]) -> Result<(), Rejected> {
         const CORRUPT: Rejected = ("IS CORRUPT", "is not a state file this emulator wrote");
         const OLD: Rejected =
@@ -3943,8 +3945,9 @@ fn main() {
 // length-enable glitch, the skipped first sequencer step after power-on, the
 // sweep overflow check.  Everything SameBoy models only for the CGB, and the
 // DMG glitches Blue never manages to hit, are left out; verify/README.md lists
-// them and the measurement that says so.  Above this line the emulator only
-// calls apu_run, apu_read and apu_write.
+// them and the measurement that says so.  The machine above this line reaches
+// the sound hardware through apu_run, apu_read and apu_write and nothing else;
+// the player layer also calls apu_tune, and drains apu.out into the ring.
 // =============================================================================
 
 // -----------------------------------------------------------------------------
@@ -4094,9 +4097,15 @@ struct Noise {
 #[derive(Clone)]
 struct Apu {
     enabled: bool,
+    // How far the sound hardware has been run, in the same T-cycle clock as
+    // `Gb::prev_cycles`.  Two counters and not one because `apu_run` is called
+    // from the top of `ppu_run`, before the dots are stepped.
     prev_cycles: u16,
     odd: bool,        // the APU steps once per two T-cycles
-    lf_div: bool,     // channels 1, 2 and 4 run at 1 MHz, so half of those steps
+    // Which half of the 1 MHz beat the 2 MHz step is on.  Nothing about the
+    // channels' own counters depends on it -- the sweep unit does, and so does
+    // every delay a trigger has to wait out.
+    lf_div: bool,
     divider: u8,      // counts 512 Hz DIV events; its bits pick the 256/128/64 Hz jobs
     skip_div: u8,     // 0 inactive, 1 skipped, 2 skip
     samples: [u8; 4], // what each channel feeds its DAC, 0..15
@@ -4132,8 +4141,10 @@ struct Apu {
 
 impl Gb {
     // Each channel has an analogue converter in front of it, and it is switched
-    // off by setting the channel's volume-and-direction register to zero.  A
-    // channel whose converter is off is silent no matter what it is doing.
+    // off by clearing the volume and direction bits of the channel's envelope
+    // register -- the top five; the envelope period in the bottom three does not
+    // hold it up.  A channel whose converter is off is silent no matter what it
+    // is doing.  The wave channel has a converter bit of its own instead.
     fn apu_dac(&self, ch: usize) -> bool {
         match ch {
             0 => self.io[NR12] & 0xF8 != 0,
@@ -4594,6 +4605,9 @@ impl Gb {
             reg = WAVE + (self.apu.wave.index >> 1) as usize;
         }
         let mut value = value;
+        // Which channel the register belongs to -- five registers each, in
+        // order.  NR50, NR51 and NR52 sit in the same range and come out as a
+        // channel 4 that does not exist; none of their arms below looks at it.
         let ch = if reg < WAVE { (reg - NR10) / 5 } else { 0 };
         match reg {
             NR52 => {
@@ -4634,6 +4648,9 @@ impl Gb {
             NR10 => {
                 self.io[NR10] = value;
                 // Clearing negate after a negated calculation kills the channel.
+                // The `+ 1` is the negated calculation itself: subtracting the
+                // addend is adding its one's complement plus one, and it is that
+                // sum, not the frequency, that has to have overflowed.
                 if self.apu.sweep_shadow + self.apu.sweep_completed_addend + 1 > 0x7FF && value & 8 == 0 {
                     self.apu.active[0] = false;
                     self.apu_set(0, 0);
@@ -5044,8 +5061,6 @@ impl Gb {
         }
     }
 
-    // Mix the four DACs the way SameBoy does, average over each output sample,
-    // high-pass, and hand it to the audio thread.
     // Mixing.  NR51 says which of the four channels reaches which speaker and
     // NR50 sets each speaker's master volume; the result is averaged over every
     // T-cycle since the last sample was taken, so the output is a proper
@@ -5074,6 +5089,9 @@ impl Gb {
         while self.apu.sample_cycles >= CLOCK {
             self.apu.sample_cycles -= CLOCK;
             for side in 0..2 {
+                // Four channels of +-15 at a master volume of up to 8 is a
+                // peak of 480, so dividing by 960 leaves the loudest mix the
+                // hardware can make at half of full scale.
                 let level = self.apu.sum[side] / self.apu.sum_count as f32 / (15.0 * 8.0 * 8.0);
                 let filtered = level - self.apu.highpass[side];
                 self.apu.highpass[side] = level - (level - self.apu.highpass[side]) * self.apu.highpass_rate;
@@ -5086,12 +5104,6 @@ impl Gb {
 }
 
 
-// The emulator runs in the window's thread and the sound card pulls from its
-// own, so they meet in a lock-free ring: the window layer pushes the samples the
-// APU staged, the callback below pops them out.  How full the ring is also paces
-// the emulator, and *how full it is kept* is the audio latency -- see `Audio`
-// and RedrawRequested above.  Everything here returns None rather than failing,
-// so a machine with no sound device still runs the game.
 // Point the APU at a sound card running at `rate`.  Two fields, and they are the
 // only part of the machine that comes from outside it -- which is why they have
 // to be put back by hand after anything that builds a fresh `Gb` or unpacks one
@@ -5108,6 +5120,12 @@ fn apu_tune(apu: &mut Apu, rate: u32) {
     apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / rate as f64) as f32;
 }
 
+// The emulator runs in the window's thread and the sound card pulls from its
+// own, so they meet in a lock-free ring: the window layer pushes the samples the
+// APU staged, the callback below pops them out.  How full the ring is also paces
+// the emulator, and *how full it is kept* is the audio latency -- see `Audio`
+// and `about_to_wait` above.  Everything here returns None rather than failing,
+// so a machine with no sound device still runs the game.
 fn audio_start(apu: &mut Apu) -> Option<Audio> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_output_device()?;
