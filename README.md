@@ -6,6 +6,10 @@ the APU is the DMG half of [SameBoy](https://github.com/LIJI32/SameBoy)'s.
 
 The goal is simple: play one game, Pokémon Blue, and do it freaking well.
 
+One file, ~3800 lines, about a third of them comments, no `unsafe`, and four
+dependencies — a window, a blitter, a sound device and a ring buffer. None of
+them is emulation.
+
 Not a general-purpose Game Boy emulator. There is no timer, no serial port, no
 STAT interrupt, no CGB, no MBC beyond the two bank registers Blue writes, no
 8×16 sprites, no `stop` — Blue reaches none of it. What Blue *does* reach is all
