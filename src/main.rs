@@ -2173,6 +2173,17 @@ impl Gb {
     // A packet is 128 bits, sent one at a time as pulses on FF00's two select
     // lines: both low opens it, P15 low is a 1, P14 low is a 0, both high is the
     // gap between bits.  SameBoy's Core/sgb.c state machine, branch for branch.
+    // The SGB has no extra pins.  The cartridge talks to the console over the
+    // two button-select lines of FF00, one bit at a time:
+    //
+    //     both low     start of a packet (reset)
+    //     P15 low      a 1 bit
+    //     P14 low      a 0 bit, and after 128 of them, the stop bit
+    //     both high    the gap that must separate any two of the above
+    //
+    // A packet is 128 bits -- sixteen bytes, the first of which carries the
+    // command in its top five bits and, in its low three, how many packets the
+    // command spans.  Blue sends its palettes this way in `SendSGBPackets`.
     fn sgb_write(&mut self, val: u8) {
         // The low three bits of the first byte are the packet count; zero there
         // means one packet.
@@ -2409,6 +2420,16 @@ fn sgb_rgb(c: u16) -> u32 {
     0xFF000000 | (ch(c >> 10) << 16) | (ch(c >> 5) << 8) | ch(c)
 }
 
+// -----------------------------------------------------------------------------
+// The window.  Everything from here to the audio banner is winit and pixels
+// boilerplate -- keyboard in, frame buffer out -- and none of it is emulation.
+//
+// It is also the one part of this file that no tape measures: verify/mkharness.py
+// cuts the file from `struct App` to the audio banner, so the harness never sees
+// it.  It compiles, and that is the whole of its coverage.  A change here has to
+// be checked by running the emulator and looking at it.
+// -----------------------------------------------------------------------------
+
 struct App {
     gb: Gb,
     window: Option<Arc<Window>>,
@@ -2534,7 +2555,11 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    // No boot ROM: `Gb::new` starts the machine in the state a real one is in
+    // by the time the logo has scrolled and control reaches 0x100.
     let rom = fs::read("rom.gb").expect("no rom.gb in the working directory");
+    // The save file is mapped rather than read, so the cartridge's RAM writes
+    // land in it as they happen and there is nothing to flush on exit.
     let sav = OpenOptions::new()
         .read(true).write(true).create(true).truncate(false)
         .open("rom.sav").unwrap();
