@@ -188,8 +188,9 @@ format:
 | `recv` | the packet receiver: three ready flags, bit index, partial command, mask mode, transfer countdown and destination, player count |
 | `rgb` | the finished 160×144 colour frame |
 
-Every column is identical over all 9500 frames. Getting the last two of them
-took the LCD's own line counter, the frame it decides is never sent, a WY
+Every column is identical over all 9500 frames, and so is the instruction
+lockstep: 513 full blocks, 33.6 million instructions. Getting the last two
+columns took the LCD's own line counter, the frame it decides is never sent, a WY
 comparison that a register write makes, and a one-pixel palette blend that a DMG
 has and an SGB does not; `plan.md` §8.5 has all four, and the last of them is
 worth reading before touching any write timing, because the DMG tape and the SGB
@@ -244,7 +245,10 @@ tester is put in `GB_BORDER_NEVER` so both sides render 160×144.
   select bits already read back as written. Gen 1 reads `FF00` six to ten times
   in a row for exactly this reason. Modelling the delay without the read-time
   substitution is worse than not modelling it at all: it took lockstep from 238
-  blocks down to 9. With it, 530.
+  blocks down to 9. With it, 530. It is a **DMG** behaviour only: neither a CGB
+  nor an SGB has a matrix to rewire, and SameBoy gates both out. Modelling it on
+  the SGB cost fifteen instructions of the SGB tape's lockstep and nothing else,
+  which is why it survived until the tape was lengthened -- `plan.md` §8.5.
 
 * **OAM DMA a byte at a time.** 161 machine cycles rather than 160 bytes at the
   write, which is why the routine that starts it is copied into HRAM and spins
