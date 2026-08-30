@@ -3,7 +3,7 @@
 #
 #   verify/run.sh <path to a patched SameBoy tree> [frames]
 #
-# Six comparisons, in order of how much they can see:
+# Five comparisons, in order of how much they can see:
 #
 #   instruction lockstep   every instruction, as a hash per 65536 of them
 #   machine state          once a frame at PC 0x2024, and every 5000 instructions
@@ -13,6 +13,11 @@
 #
 # Exits non-zero if anything differs.  See verify/README.md; needs rom.gb
 # (Pokemon Blue) in the repo root.
+# Not `set -e`: every comparison runs and reports, and the script exits on the
+# tally at the bottom rather than on the first difference.  The four emulator
+# runs are a different matter -- there is nothing to compare if one of them died
+# -- so each of those is checked by hand below.  Three of the five comparators
+# used to pass on the truncated files a crash leaves behind.
 set -uo pipefail
 
 SB=${1:?usage: verify/run.sh <sameboy tree> [frames]}
@@ -47,14 +52,16 @@ echo "== SameBoy, $FRAMES frames"
 ( cd "$WORK/sb" && SB_HASH=1 SB_RENDER=1 SB_APURESET=1 SB_ZERO_RAM=1 \
     SB_HANDOFF="$WORK/sb/handoff.txt" SB_SAMPLE=5000 SB_BLOCK="$WORK/sb/blocks.txt" \
     SB_SCRIPT2="$HERE/walk.txt" SB_APU="$WORK/sb/apu.log" SB_LCD="$WORK/sb/lcd.log" \
-    "$TESTER" --dmg --length "$SECONDS_ARG" rom.gb > state.txt 2>/dev/null )
+    "$TESTER" --dmg --length "$SECONDS_ARG" rom.gb > state.txt 2>/dev/null ) \
+    || { echo "sameboy_tester failed" >&2; exit 1; }
 
 echo "== rs-pokegb, $FRAMES frames"
 ( cd "$WORK/rs" && PG_HANDOFF="$WORK/sb/handoff.txt" \
     PG_SAMPLE=5000 PG_BLOCK="$WORK/rs/blocks.txt" \
     PG_SCRIPT="$HERE/walk.txt" PG_FRAMES="$FRAMES" PG_APU="$WORK/rs/apu.log" \
     PG_LCD="$WORK/rs/lcd.log" PG_RGBA="$WORK/rs/rgba.txt" \
-    "$HERE/harness/target/release/harness" > state.txt 2>/dev/null )
+    "$HERE/harness/target/release/harness" > state.txt 2>/dev/null ) \
+    || { echo "the harness failed" >&2; exit 1; }
 
 echo
 echo "== instruction lockstep"
@@ -76,10 +83,12 @@ if python3 -c "import numpy" 2>/dev/null; then
     echo
     echo "== rendered audio (first 40 s)"
     ( cd "$WORK/sb" && SB_WAV="$WORK/sb/out.pcm" SB_APURESET=1 SB_ZERO_RAM=1 \
-        SB_SCRIPT2="$HERE/walk.txt" "$TESTER" --dmg --length 40 rom.gb >/dev/null 2>&1 )
+        SB_SCRIPT2="$HERE/walk.txt" "$TESTER" --dmg --length 40 rom.gb >/dev/null 2>&1 ) \
+        || { echo "sameboy_tester failed rendering audio" >&2; exit 1; }
     ( cd "$WORK/rs" && PG_HANDOFF="$WORK/sb/handoff.txt" \
         PG_SCRIPT="$HERE/walk.txt" PG_FRAMES=2400 PG_WAV="$WORK/rs/out.pcm" \
-        "$HERE/harness/target/release/harness" >/dev/null 2>&1 )
+        "$HERE/harness/target/release/harness" >/dev/null 2>&1 ) \
+        || { echo "the harness failed rendering audio" >&2; exit 1; }
     step python3 "$HERE/compare_audio.py" "$WORK/sb/out.pcm" "$WORK/rs/out.pcm"
 else
     echo

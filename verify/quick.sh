@@ -17,6 +17,16 @@ W=$HERE/work
 "$HERE/build.sh" || exit 1
 ( cd "$W/rs" && PG_HANDOFF="$W/sb/handoff.txt" PG_SAMPLE=5000 PG_BLOCK="$W/rs/blocks.txt" \
     PG_SCRIPT="$HERE/walk.txt" PG_FRAMES=9500 PG_APU="$W/rs/apu.log" PG_LCD="$W/rs/lcd.log" \
-    "$HERE/harness/target/release/harness" > "$W/rs/state.txt" 2>/dev/null )
+    "$HERE/harness/target/release/harness" > "$W/rs/state.txt" 2>/dev/null ) \
+    || { echo "the harness failed" >&2; exit 1; }
+# The pipe into `tail` throws away the exit status along with the noise, so this
+# -- the loop the contract says to iterate in -- had no gate on it at all: a
+# harness that stopped five blocks in printed "identical over 4 full blocks" and
+# read as a pass.
+FAIL=0
 python3 "$HERE/compare_exec.py" "$W/sb/blocks.txt" "$W/rs/blocks.txt" | tail -2
-python3 "$HERE/compare_state.py" "$W/sb/state.txt" "$W/rs/state.txt"
+[ "${PIPESTATUS[0]}" -eq 0 ] || FAIL=1
+python3 "$HERE/compare_state.py" "$W/sb/state.txt" "$W/rs/state.txt" || FAIL=1
+echo
+if [ $FAIL -eq 0 ]; then echo "PASS"; else echo "FAIL"; fi
+exit $FAIL
