@@ -47,7 +47,7 @@ verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   ~13 min
 verify/tas/replay.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin  ~25 min
 ```
 
-Iterate on `quick.sh` + `deep.sh --rs-only 42000` — between them, about 90
+Iterate on `quick.sh` + `deep.sh --rs-only 42000` — between them, about seventy
 seconds covers the first instance of every fault class found so far. Add
 `sgb.sh --rs-only` if the change is anywhere near the PPU's buses or the
 palettes: it is the only tape that reaches a VRAM access outside v-blank, and
