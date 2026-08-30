@@ -3276,15 +3276,21 @@ impl App {
     // playing.
     fn advance(&mut self, now: Instant) -> bool {
         let due = self.frames_due(now);
-        self.phase = self.phase.wrapping_add(1);
-        self.toast_left = self.toast_left.saturating_sub(1);
 
         if self.rewinding && let Some(state) = self.rewind.pop_back() {
             self.gb.clone_from(&state);
             self.gb.sram_dirty = true;
+            self.toast_left = self.toast_left.saturating_sub(1);
         }
 
+        // These two count *frames of the game*, not turns of this loop.  The
+        // loop runs about a thousand times a second and the game runs at sixty,
+        // so counting the wrong one made a toast last 90 milliseconds instead of
+        // a second and a half, and turned turbo from a clean two-on two-off into
+        // whatever the two rates happened to alias into.
         for _ in 0..due {
+            self.phase = self.phase.wrapping_add(1);
+            self.toast_left = self.toast_left.saturating_sub(1);
             self.apply_keys();
             self.gb.run_until_present();
             self.since_snapshot += 1;
