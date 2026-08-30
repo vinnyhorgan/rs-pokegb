@@ -80,7 +80,7 @@ generalises past the one movie it was tuned on.
 
 | stream | result |
 |---|---|
-| instruction lockstep | 6,619,136 instructions identical |
+| instruction lockstep | 33,619,968 instructions identical |
 | palettes, attribute map, transferred palettes, packet receiver | 9500/9500 each |
 | the twelve machine-state columns other than the screen | 9500/9500 each |
 | rendered shades | 9500/9500 |
