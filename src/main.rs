@@ -1486,11 +1486,10 @@ impl Gb {
         }
     }
 
-    // The two hottest instruments -- one line and one pixel of output per dot --
-    // are read once and remembered.  A std::env::var per pixel costs more than
-    // the emulator does.
     // Instruments are switched on by environment variable and asked about on
-    // very hot paths, so the answer is looked up once and cached.
+    // paths that run per dot or per line, so the answer is looked up once and
+    // remembered in the caller's cell.  A `std::env::var` per pixel costs more
+    // than the whole emulator does.
     fn traced(k: &str, cell: &std::sync::OnceLock<bool>) -> bool {
         *cell.get_or_init(|| std::env::var(k).is_ok())
     }
@@ -2352,8 +2351,10 @@ impl Gb {
     }
 
     // A complete packet has arrived.  The top five bits of its first byte say
-    // which of the SGB's commands it is; only the four Blue actually sends are
-    // acted on, and the rest fall through the catch-all at the bottom.
+    // which of the SGB's commands it is.  Seven are implemented -- the ones
+    // Blue sends that change what the panel shows, plus the two border
+    // transfers, which are ignored but still have to be counted down.  Every
+    // other command falls through the catch-all at the bottom.
     fn sgb_command(&mut self) {
         // A zero packet count is a malformed command.
         if self.sgb.cmd[0] & 7 == 0 {
@@ -2416,8 +2417,10 @@ impl Gb {
                 for i in 1..4 {
                     self.sgb.pal[i * 4] = self.sgb.pal[0];
                 }
-                // Bit 7 would name an attribute file to load with it.  Blue's
-                // PAL_SET macro pads the byte with zeros, so it never does.
+                // Bit 6 of the last byte cancels the mask MASK_EN put up; bit
+                // 7 would load an attribute file along with the palettes, which
+                // is not implemented.  Blue's PAL_SET macro pads the byte with
+                // zeros, so it sets neither.
                 if c[9] & 0x40 != 0 {
                     self.sgb.mask = 0;
                 }
@@ -2449,8 +2452,9 @@ impl Gb {
             // MASK_EN: hold the screen still, black it out, or flatten it to
             // colour 0 while the game sets up a transfer.
             0x17 => self.sgb.mask = c[1] & 3,
-            // DATA_SND writes SNES RAM and the sound commands drive the SNES
-            // APU.  Neither reaches the screen.
+            // Everything else: DATA_SND and DATA_TRN write SNES RAM, the sound
+            // commands drive the SNES APU, and the rest configure a console
+            // this emulator does not have.  None of them reaches the panel.
             _ => {}
         }
     }
@@ -2804,7 +2808,8 @@ impl Gb {
 // ahead of the sound the picture runs.  It used to be the size of the whole ring
 // buffer, a measured 92 ms, which is enough to hear a menu blip land after the
 // cursor has already moved.  Two frames is under the threshold where anyone can
-// tell, and the ring is five times this, so a late frame still costs nothing.
+// tell, and the ring holds two and a half times this, so a late frame still
+// costs nothing.
 const AUDIO_LATENCY_MS: usize = 40;
 
 // How long the sound device is allowed to ask for nothing before the loop stops
@@ -2881,12 +2886,13 @@ struct App {
     frame: Vec<u8>,
 
     // Modifier state, and the buttons the keyboard is actually holding down.
-    // `held` is separate from `gb.keys` because turbo has to be able to let go
-    // of a button the player is still pressing.
+    // What the keyboard is holding, which is not what the machine sees: turbo
+    // adds presses on top of this, so `apply_keys` recomputes the machine's
+    // eight buttons from here every frame rather than editing them in place.
     alt: bool,
     ctrl: bool,
     held: [bool; 8],
-    turbo: [bool; 2], // B, A
+    turbo: [bool; 2], // A (U), B (I)
     phase: u32,
 
     fast: bool,
@@ -3303,7 +3309,8 @@ impl ApplicationHandler for App {
         self.window = Some(window);
     }
 
-    // Every key there is, in the order the pause screen lists them.
+    // Everything the window has to say: closing, resizing, the modifier keys,
+    // and -- the bulk of it -- every key this emulator binds.
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
