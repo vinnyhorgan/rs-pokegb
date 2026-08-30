@@ -2713,9 +2713,6 @@ struct App {
     fast: bool,
     rewinding: bool,
     paused: bool,
-    // Whether *we* paused it rather than the player, so that clicking back into
-    // the window resumes but Escape's pause survives an alt-tab.
-    auto_paused: bool,
 
     slots: [Option<Box<Gb>>; 4],
     rewind: VecDeque<Box<Gb>>,
@@ -3087,32 +3084,27 @@ impl ApplicationHandler for App {
                 self.ctrl = modifiers.state().control_key();
             }
 
-            // Losing focus pauses the game, and getting it back resumes it.
+            // A key released while the window is unfocused never reaches us, so
+            // anything held down has to be let go of here or it stays down.
             //
-            // This is not only politeness about the music.  A window manager
-            // stops asking a hidden window for frames, and winit's event loop
-            // then stops going round at all -- measured here at two iterations
-            // every two seconds against nine thousand -- so a backgrounded
-            // emulator cannot keep time however it is written.  It would come
-            // back as a burst of stale sound and a game that had jumped.
-            // Pausing makes that impossible rather than merely unlikely.
-            //
-            // A key released while the window is unfocused never reaches us
-            // either, so nothing may be left held down.
-            WindowEvent::Focused(focused) => {
-                if !focused {
-                    self.held = [false; 8];
-                    self.turbo = [false; 2];
-                    self.alt = false;
-                    self.ctrl = false;
-                    self.fast = false;
-                    self.rewinding = false;
-                    self.auto_paused = !self.paused;
-                    self.paused = true;
-                } else if self.auto_paused {
-                    self.auto_paused = false;
-                    self.paused = false;
-                }
+            // The game is deliberately *not* paused.  It used to be, because a
+            // window manager stops asking a hidden window for frames and winit's
+            // event loop then stops going round at all -- measured here at two
+            // iterations every two seconds against nine thousand -- so a
+            // backgrounded emulator cannot keep time however it is written.  But
+            // that stall needs no help: `wall_frames` throws away anything more
+            // than a quarter of a second of missed time rather than sprinting
+            // through it, and the sound ring drains to silence on its own.
+            // Pausing on top of that bought nothing, and under a
+            // focus-follows-mouse window manager it stopped the game every time
+            // the pointer crossed the window.
+            WindowEvent::Focused(false) => {
+                self.held = [false; 8];
+                self.turbo = [false; 2];
+                self.alt = false;
+                self.ctrl = false;
+                self.fast = false;
+                self.rewinding = false;
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
@@ -3138,7 +3130,6 @@ impl ApplicationHandler for App {
                         KeyCode::Escape => {
                             if tap {
                                 self.paused = !self.paused;
-                                self.auto_paused = false;
                             }
                             return;
                         }
@@ -3544,7 +3535,6 @@ fn main() {
         fast: false,
         rewinding: false,
         paused: false,
-        auto_paused: false,
         slots: [const { None }; 4],
         rewind: VecDeque::with_capacity(REWIND_STATES),
         since_snapshot: 0,
