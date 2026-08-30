@@ -4565,7 +4565,14 @@ impl Gb {
                 if value & 0x80 != 0 && !self.apu.enabled {
                     self.apu_power_on();
                 } else if value & 0x80 == 0 && self.apu.enabled {
-                    for c in 0..4 {
+                    // Backwards, as SameBoy silences them: `for (unsigned i =
+                    // GB_N_CHANNELS; i--;)`.  Four events on one tick, and the
+                    // comparison sorts them stably by tick alone, so the order
+                    // they are emitted in is the order they are compared in.
+                    // Blue never writes NR52 with bit 7 clear -- `.stopAllAudio`
+                    // clears the registers one at a time -- so nothing measures
+                    // this, which is exactly why it is worth matching by hand.
+                    for c in (0..4).rev() {
                         self.apu_set(c, 0);
                     }
                     self.apu_clear();
