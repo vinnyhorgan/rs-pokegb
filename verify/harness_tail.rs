@@ -7,6 +7,13 @@
 // ---------------------------------------------------------------------------
 
 static mut FRAME: i64 = 0;
+// The PC the per-frame sample is taken at: the top of the game's v-blank
+// handler, which is the one place both emulators reach on the same instruction.
+// Pokemon Blue puts it at $2024, and every tape here uses that.  A romhack built
+// from the same disassembly moves it -- pureRGB, for one, is at $1df3 -- and
+// with the wrong address nothing is ever sampled, the frame counter never moves
+// and PG_FRAMES never ends the run.  PG_VBL is that address in hex.
+static mut VBL_PC: u16 = 0x2024;
 // A rolling hash of the raw RGBA the panel was actually given.  The shade
 // reduction below throws colour away before it is hashed -- deliberately, since
 // SameBoy renders its own palette and the AGB boot ROM tints it -- so nothing in
@@ -506,7 +513,7 @@ fn harness_step(gb: &mut Gb) {
             }
         }
     }
-    if gb.pc != 0x2024 {
+    if gb.pc != unsafe { VBL_PC } {
         return;
     }
     unsafe {
@@ -650,6 +657,7 @@ fn main() {
             if !SCRIPT.is_empty() { NEXT = SCRIPT[0].0.parse().unwrap(); }
         }
         if let Ok(f) = std::env::var("PG_FRAMES") { LIMIT = f.parse().unwrap(); }
+        if let Ok(v) = std::env::var("PG_VBL") { VBL_PC = u16::from_str_radix(&v, 16).unwrap(); }
         RGBA_ON = std::env::var("PG_RGBA").is_ok();
         if let Ok(f) = std::env::var("PG_SAMPLE") { SAMPLE_EVERY = f.parse().unwrap(); }
         if let Ok(d) = std::env::var("PG_DUMP") {
