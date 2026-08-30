@@ -1,3 +1,84 @@
+// rs-pokegb -- a Game Boy that runs Pokemon Blue, and only Pokemon Blue.
+//
+// It is one file on purpose.  The whole machine is here: processor, video,
+// sound, cartridge, buttons.  Nothing is abstracted behind a trait, nothing is
+// configurable, and there is no support for any other game.  What that buys is
+// that every line you read is a line that runs, and you can hold the lot in
+// your head.
+//
+// It is also, as far as anything has been able to measure, exact.  Every
+// instruction, every register, every pixel and every audio event is identical
+// to SameBoy -- the most accurate Game Boy emulator there is -- across a
+// 9500-frame scripted playthrough, a 317,695-frame tool-assisted speedrun that
+// finishes the game, and a Super Game Boy run that checks the colours.  When
+// this file disagrees with the hardware documentation you have read, it is
+// usually because the documentation is simplified.  The comments try to say
+// which is which.
+//
+//
+// THE MACHINE, IN ONE PAGE
+//
+// A Game Boy is a 4.194304 MHz processor sharing a bus with a video chip.
+// Almost everything interesting comes from the two of them contending for that
+// bus, so it helps to know the units:
+//
+//   T-cycle    one tick of the master clock, 1/4194304 of a second.  The unit
+//              this file counts in, called a "cycle" or a "dot" throughout.
+//   M-cycle    four T-cycles.  One memory access.  Instruction timings in every
+//              reference you will find are in M-cycles; this file is in
+//              T-cycles because that is the resolution the video chip works at.
+//   dot        one T-cycle, seen from the video chip's side.  It draws at most
+//              one pixel per dot.
+//   line       456 dots.  154 lines make a frame, so a frame is 70224 dots and
+//              the screen refreshes about 59.7 times a second.
+//
+// The screen is 160x144, but the video chip walks 154 lines, not 144.  Lines
+// 144 to 153 are v-blank: nothing is drawn, the video chip lets go of the bus,
+// and the game gets ~4560 dots to change everything it wants changed before the
+// next frame starts.  Every Game Boy game is built around that window.
+//
+// A drawn line has three phases, called modes:
+//
+//   mode 2  dots   4.. 84   scan the 40 sprites, keep the (up to) 10 on this line
+//   mode 3  dots  84..~250  draw pixels.  The video chip owns video memory here
+//   mode 0  the rest        h-blank.  The bus is free again
+//
+// Mode 3 has no fixed length.  It stretches when a line has sprites on it, or a
+// window, or a fine horizontal scroll -- which is why so much of this file is
+// about counting dots rather than counting instructions.
+//
+// A pixel is two bits: four shades, and which four is a palette register the
+// game rewrites constantly.  There is no colour.  (Section "Super Game Boy"
+// below is how Blue gets colour anyway, and it is stranger than you expect.)
+//
+//
+// HOW THIS FILE IS LAID OUT
+//
+//   constants               dot numbers, palettes, register addresses
+//   struct Gb               the entire machine state, one flat struct
+//   Gb::new                 power-on state, taken from a real boot ROM's exit
+//   memory                  mem8 is the bus: every read and write goes through it
+//   the CPU                 fetch/decode/execute, one giant match on the opcode
+//   the PPU                 the tile fetcher, the pixel FIFOs, the dot loop
+//   Super Game Boy          the packet receiver and the colouriser
+//   window and input        winit and pixels; the only part not verified
+//   audio                   the four sound channels, at the bottom
+//
+// If you are reading this to learn how a Game Boy works, read in this order:
+// `struct Gb` to see what state exists at all, then `ppu_run` (the dot loop
+// that drives everything), then `step` (the processor), then `mem8` (where the
+// two collide).  The audio is independent of all of it and can wait.
+//
+//
+// A WARNING ABOUT CHANGING ANYTHING
+//
+// The exactness above is measured, not asserted, and it is fragile in a
+// specific way: a change can be plainly correct by the documentation, look
+// right on screen, and still be wrong by a dot.  `verify/` holds the tapes that
+// catch that.  Run them.  `CLAUDE.md` and `plan.md` in the repository root say
+// how, and `plan.md` section 4.1 is a list of changes that were obviously right
+// and measurably did nothing.
+
 use memmap2::MmapMut;
 use pixels::{Pixels, SurfaceTexture};
 use std::fs::{self, OpenOptions};
@@ -9,100 +90,247 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+// The four conditional jumps -- NZ, Z, NC, C -- test two flags in register F:
+// zero (bit 7) and carry (bit 4).  The opcode's condition field is two bits:
+// the high bit picks the flag, the low bit picks whether it is being tested set
+// or clear.  Indexing this by the whole field gives the mask, and `cond()`
+// below flips the answer on the low bit.  See `cond`.
 const F_MASK: [u8; 4] = [128, 128, 16, 16];
 
-// Dots into the scanline, counting from where SameBoy's display state machine
-// starts one.  LY moves three dots in; the v-blank flag goes up five dots into
-// line 144; the OAM scan runs from dot 4 and mode 3 is declared at dot 84,
-// though the fetcher does not turn over until a few dots after that.
-const LY_DOT: u16 = 3;
-const VBLANK_DOT: u16 = 5;
-// Where the OAM scan begins and where mode 3 takes over from it.
-const MODE2_DOT: u16 = 4;
-const MODE3_DOT: u16 = 84;
-// The dot the fetcher and the two pixel FIFOs actually start turning on.
-const MODE3_START: u16 = 91;
-// The dot mode 3 takes the VRAM bus on -- one before stat_mode() calls it mode
-// 3.  Measured, not derived: with the lock starting at MODE3_DOT the SGB tape
-// leaves twelve bytes of a tile clear in the wrong state, and moving it one dot
-// earlier closes all of them.  A write is committed on the dot the CPU's write
-// cycle began, and by the time mem8 tests for the lock, tick() has already
-// moved the dot on; that reading fits, but the tape is what settles it.
+// ---------------------------------------------------------------------------
+// Where things happen inside a scanline.
 //
-// The tape cannot separate this from MODE3_DOT - 2 or - 3: no write in it lands
-// in the dots between.  It pins the edge to within two dots and no further, and
-// nothing here should pretend otherwise.
+// A line is 456 dots long and `ppu_dot` counts 1..=456 through it.  These name
+// the dots that matter.  They look arbitrary because they are: each one was
+// found by running this emulator and SameBoy side by side and sweeping the
+// number until a billion instructions of execution agreed.  Do not derive them
+// from a hardware document -- several of them disagree with the documents, and
+// the documents lose.  `plan.md` section 10 says why, at length.
+//
+// The line, laid out:
+//
+//   dot   3   LY becomes this line's number
+//   dot   4   the sprite scan (mode 2) starts
+//   dot   5   on line 144 only, the v-blank interrupt flag goes up
+//   dot  83   the video chip takes the video-memory bus
+//   dot  84   the status register starts reporting mode 3
+//   dot  91   the tile fetcher and the pixel FIFOs actually start turning
+//   ...       roughly 160 dots of drawing, longer if the line has work on it
+//   dot 456   end of line; the counter wraps and LY moves again at dot 3
+
+// LY -- the "which line am I on" register the game polls -- updates three dots
+// into the line, not at the line boundary.  Games that time writes against LY
+// can see the difference.
+const LY_DOT: u16 = 3;
+// Two dots after that, on line 144, the v-blank interrupt fires.  This is the
+// single most important moment on the machine: it is when Blue does all of its
+// work.
+const VBLANK_DOT: u16 = 5;
+// Mode 2, the sprite scan: the chip walks all 40 sprite entries, two dots each,
+// and keeps the first ten that touch this line.  It matters that this takes
+// time -- a game that moves a sprite mid-scan changes only the entries the scan
+// has not reached yet, and Blue does exactly that.
+const MODE2_DOT: u16 = 4;
+// Mode 3, drawing, as far as the *status register* is concerned.
+const MODE3_DOT: u16 = 84;
+// ...but the fetcher does not actually start turning until seven dots later.
+// The gap is real hardware, not slack: the chip spends it discarding pixels for
+// the fine part of the horizontal scroll.
+const MODE3_START: u16 = 91;
+// The dot the video chip takes the video-memory bus, one *before* the status
+// register admits to being in mode 3.  While it holds the bus the processor
+// reads 0xFF from video memory and its writes are dropped on the floor.  This
+// is not a nicety: it is the difference between a tile being cleared and not.
+//
+// Measured, not derived.  With the lock starting at MODE3_DOT the Super Game
+// Boy tape leaves twelve bytes of a tile clear in the wrong state; one dot
+// earlier closes all twelve.  The reading that fits is that a write commits on
+// the dot the processor's write cycle *began*, and by the time `mem8` tests the
+// lock, `tick()` has already moved the dot on -- but the tape is what settles
+// it, not the reasoning.
+//
+// Honest about its own precision: the tape cannot tell this apart from
+// MODE3_DOT - 2 or - 3, because no write in it lands in the dots between.  The
+// edge is pinned to within two dots and no further.
 const VRAM_LOCK_DOT: u16 = MODE3_DOT - 1;
-// Where the counter restarts when the LCD is switched back on: seven dots short
-// of a line boundary, so that the first LY move lands a full line later.
+// Where the dot counter restarts when the LCD is switched back on.  A game that
+// turns the screen off does it to get unrestricted access to video memory, and
+// turning it back on does not resume mid-line -- the chip restarts, seven dots
+// short of a line boundary, so the first LY move lands a full line later.
 const LCD_START_DOT: u16 = 7;
 
-// RGBA bytes packed little-endian: the four background shades, then the four
-// sprite shades.
+// The four shades, as actual colours, twice: background first then sprites.
+//
+// A Game Boy pixel is two bits, and those two bits mean "shade 0..3", not a
+// colour.  What the shades *look like* is the screen's business, so every
+// emulator picks.  These are the colours a Game Boy Color's boot ROM installs
+// when it recognises Pokemon Blue by the hash of its title -- white, orange,
+// red, black for the background and white, blue, dark blue, black for sprites.
+// That is why Blue looks like this rather than green-grey, and it is the same
+// choice SameBoy makes, which is what lets the two be compared pixel for pixel.
+//
+// Packed 0xAABBGGRR: alpha, blue, green, red, little-endian, which is the byte
+// order the window wants.  Note red is in the *low* byte -- getting this
+// backwards silently compares blue against red and agrees only on greys.
 const PALETTE: [u32; 8] = [
     0xffffffff, 0xffffa563, 0xffff0000, 0xff000000,
     0xffffffff, 0xff8484ff, 0xff3a3a94, 0xff000000,
 ];
 
-// reg8 is laid out C B E D L H F A so pairs read as little-endian u16s;
-// this maps the opcode's register field (B C D E H L (HL) A) onto it.
+// The processor's eight-bit registers, in a deliberately scrambled order.
+//
+// The Game Boy pairs its registers -- BC, DE, HL, AF -- and treats each pair as
+// one sixteen-bit value, with the *second* letter as the low byte.  Storing
+// them as C B E D L H F A means a pair is two adjacent bytes in little-endian
+// order, so reading BC as a u16 is just a two-byte read (see `r16`).
+//
+// The cost is that the opcode's three-bit register field, which numbers them
+// B C D E H L (HL) A, no longer indexes the array directly.  This table maps
+// one to the other.  Index 6 is the odd one out: in the opcode it means "the
+// byte HL points at", not a register at all -- `reg8_access` handles that.
 const REG8_GROUP: [usize; 8] = [1, 0, 3, 2, 5, 4, 6, 7];
+// Indices into reg8 for the two halves of AF: the flags and the accumulator.
 const F: usize = 6;
 const A: usize = 7;
 
-// io covers FE00-FFFF, so an index is its address minus FE00.
+// ---------------------------------------------------------------------------
+// Hardware registers.
+//
+// The top of the address space is not memory, it is the machine's control
+// panel: writing 0xFF40 turns the screen on, reading 0xFF00 tells you which
+// buttons are down.  `io` is one flat array covering 0xFE00..=0xFFFF, so an
+// index here is simply the address minus 0xFE00.  The names below are the ones
+// every Game Boy document uses, so they are worth learning.
+
+// 0xFF00.  Buttons.  Reads as four bits, and which four depends on two select
+// bits you write first -- see `update_joyp`.  On a Super Game Boy the same
+// register doubles as a serial port to the console; see `sgb_write`.
 const JOYP: usize = 256;
-// DIV is the 16-bit T-cycle counter; FF04 is its high byte, and FF03 -- which
-// the hardware does not expose -- holds the low one.
+// 0xFF03/0xFF04.  A free-running sixteen-bit counter, incremented once per
+// T-cycle, that cannot be stopped and cannot be set -- writing it zeroes it.
+// The game only sees the top byte at 0xFF04; the low byte lives at 0xFF03,
+// which the hardware does not expose.  Blue uses it as its only source of
+// randomness, which is why a tool-assisted speedrun has to control the exact
+// cycle it presses a button on.
 const DIV16: usize = 259;
+// 0xFF0F.  Interrupt *requests*: a bit goes up when something wants attention.
+// Blue only ever writes this register, never reads it.
 const IF: usize = 271;
+// 0xFF40.  The screen's master control.  Bit 7 turns the whole display on and
+// off; the rest choose where the background and window read their tiles and
+// maps from, and whether sprites and the window are drawn at all.
 const LCDC: usize = 320;
+// 0xFF42/0xFF43.  Scroll.  The background is a 256x256 canvas and the screen is
+// a 160x144 window onto it that wraps at the edges.  Writing SCX mid-line is
+// how games get a wavy-water effect, and this emulator has to place that write
+// to the dot.
 const SCY: usize = 322;
 const SCX: usize = 323;
+// 0xFF44.  The line being drawn, 0..=153.  Read-only, and polled constantly.
 const LY: usize = 324;
-// BGP, then OBP0 and OBP1 at BGP + 1 and BGP + 2
+// 0xFF47.  The background palette: four two-bit fields saying which shade each
+// of the four pixel values means.  OBP0 and OBP1, the two sprite palettes,
+// follow at BGP + 1 and BGP + 2.  Rewriting these mid-frame is how Blue fades
+// the screen to white without touching a single pixel of video memory.
 const BGP: usize = 327;
+// 0xFF4A/0xFF4B.  The window: a second, non-scrolling layer that slides in from
+// the top-left corner at (WX - 7, WY).  Blue's text boxes are the window.
 const WY: usize = 330;
 const WX: usize = 331;
+// 0xFFFF.  Interrupt *enables*, the other half of IF: an interrupt only fires
+// if the same bit is up in both.
 const IE: usize = 511;
 
+// ---------------------------------------------------------------------------
+// The machine.
+//
+// Everything the Game Boy is, in one struct.  No sub-objects, no indirection:
+// if it is not in here it does not exist.  Reading this top to bottom is the
+// fastest way to understand the scope of the thing -- and to notice what is
+// deliberately absent (no timer, no serial port, no link cable; Blue uses
+// none of them).
+// ---------------------------------------------------------------------------
+
 struct Gb {
+    // --- the cartridge ----------------------------------------------------
+    // Blue is 1 MB, mapped in two halves.  The first 16 KB is always bank 0;
+    // the second 16 KB is whichever bank the game last selected, and `rom1` is
+    // the byte offset of that bank inside `rom`.
     rom: Vec<u8>,
     rom1: usize,
+    // Save memory, 32 KB in four banks, living on the cartridge behind a
+    // battery.  It is memory-mapped from `rom.sav`, so the file *is* the save:
+    // writes reach the disk without this ever calling save().
     extram: MmapMut,
     extrambank: usize,
+
+    // --- memory -----------------------------------------------------------
+    // The hardware registers, 0xFE00..=0xFFFF flattened: sprite table, control
+    // panel, and the 127 bytes of fast scratch memory games keep their hottest
+    // variables in.  See the register constants at the top of the file.
     io: [u8; 512],
+    // Video memory: tile pixels and the two 32x32 maps that arrange them.
+    // Unreachable by the processor while the video chip is drawing.
     video_ram: [u8; 8192],
+    // Plain work memory.  Blue's entire game state -- your party, your bag,
+    // where you are standing -- is somewhere in here.
     work_ram: [u8; 8192],
+
+    // --- the processor ----------------------------------------------------
+    // Eight-bit registers in the scrambled order REG8_GROUP explains: C B E D
+    // L H F A, so that each pair reads as a little-endian u16.
     reg8: [u8; 8],
     pc: u16,
     sp: u16,
+    // The master interrupt switch.  Note there is no "which interrupt" here --
+    // that is IF and IE in `io`.  This is just on or off.
     ime: bool,
     // EI does not take effect until after the instruction that follows it, so
     // an interrupt pending at that moment still gets one more instruction in
     // first.  Pokemon's v-blank handler ends in EI/RET, so this lands on every
     // frame of the game.
     ei_delay: bool,
+    // HALT stops the processor until an interrupt arrives.  Blue's frame loop
+    // is a HALT: it does its work, then sleeps until v-blank wakes it.
     halt: bool,
-    // A CGB/AGB finishes the halted machine cycle before it dispatches an
-    // interrupt; a DMG does not.  The MrWint movie was recorded on an AGB.
+    // Which machine this is pretending to be.  A Game Boy Color or Advance
+    // finishes the halted machine cycle before dispatching an interrupt and a
+    // original Game Boy does not -- one cycle, and it is enough to desync a
+    // speedrun at frame 3714.  Only the verification harness ever sets this;
+    // the window always runs as a Super Game Boy.
     agb: bool,
+
+    // --- the video chip ---------------------------------------------------
+    // The first frame after the screen is switched back on is thrown away and
+    // shown as white.  Real hardware does this, and games rely on it to hide
+    // whatever they were doing while the screen was off.
     blank_frame: bool,
+    // Dots since the last time a frame was handed to the window.  Only used to
+    // keep the refresh going at the right pace while the screen is *off*.
     since_present: u32,
+    // Where we are in the current scanline, 1..=456.  This is the clock the
+    // whole video chip runs on.
     ppu_dot: u16,
-    // The line the PPU is on, which is not always what LY reads: line 153 shows
-    // its own number for four dots and then reads as line 0 for the rest of it.
+    // The line the chip is on, 0..=153 -- which is not always what the game
+    // reads from LY.  Line 153 reports its own number for four dots and then
+    // reads as line 0 for the rest of it, a quirk real games do notice.
     line: u8,
-    // Set on the line WY names and held until v-blank, which is what decides
-    // whether the window can take over at all.
+    // "The window is allowed to appear this frame."  Set when the current line
+    // equals WY, and then held for the rest of the frame even if the game moves
+    // WY or switches the window off -- which it does, and which costs a pixel
+    // if you get it wrong.  See the write handler in `mem8` and the disarm at
+    // the end of line 153.
     wy_trig: bool,
-    // What the line looks like to the fetcher, sampled when mode 3 opens: how
-    // many objects are on it and whether the window is armed.  Both make mode 3
-    // run long, and the dot mode 0 finally starts on is remembered here.
+    // The sprites on this line, found by the mode 2 scan: at most ten, each
+    // stored as [y, x, index].  Every one of them stalls the fetcher when the
+    // drawing reaches it, which is what makes mode 3 variable-length.
     n_objs: u8,
     objs: [[u8; 3]; 10],
-    // the Y and X the mode 2 scan last got off the bus
+    // The Y and X bytes the sprite scan last pulled off the bus.  Kept because
+    // the scan is two dots per sprite and reads them one dot apart, so a write
+    // landing between the two is visible.
     bus2: [u8; 2],
+    // The dot mode 3 finished on, once it has.  Zero means "still drawing".
     mode3_end: u16,
     // The line the PPU starts on when the LCD is switched back on skips the OAM
     // scan: it reports mode 0 where every other line reports mode 2.
@@ -115,31 +343,53 @@ struct Gb {
     // reaches 144, and takes the SGB's picture when it gets there rather than at
     // LY 144 (`current_lcd_line`, Core/display.c).
     lcd_line: u8,
-    // Mode 3: a tile fetcher feeding an eight-pixel FIFO, and a second FIFO the
-    // objects are overlaid into.  `pil` is the fetcher's position along the
-    // line and runs from -16; `lcd_x` is the pixel actually being written, and
-    // the two only agree once the fractional scroll has been discarded.
+    // --- the pixel pipeline -----------------------------------------------
+    //
+    // This is the heart of the video chip and the part worth understanding.
+    // Drawing a line is not "read the map, write 160 pixels".  It is two
+    // things running at once:
+    //
+    //   the fetcher   walks the tile map, and every eight dots produces eight
+    //                 pixels, which it pushes into a queue
+    //   the shifter   takes one pixel off the front of that queue per dot and
+    //                 puts it on the screen
+    //
+    // When the queue runs dry the shifter stalls and the line takes longer.
+    // That is why sprites, the window and fine scrolling all lengthen mode 3:
+    // each one makes the fetcher throw work away and start again.
+    //
+    // `pil` is the fetcher's position along the line and starts at -16 (as a
+    // wrapping u8, so 240) -- those first pixels are discarded for the fine
+    // part of SCX.  `lcd_x` is the pixel actually being written.  The two only
+    // agree once the discard is done.
     m3: bool,
     pil: u8,
     lcd_x: u8,
+    // The fetcher is a six-step state machine, two dots per step: work out the
+    // map address, read the tile number, work out the pixel address, read the
+    // low byte, read the high byte, then push.  Each of those is here.
     fetch_state: u8,
     cur_tile: u8,
     tile_addr: u16,
     data_addr: u16,
     tile_data: [u8; 2],
-    // eight two-bit pixels, head first
+    // The background queue: eight two-bit pixels packed into a u16, head first.
     bg_fifo: u16,
     bg_size: u8,
-    // eight four-bit items: colour, palette, and the priority bit
+    // The sprite queue, overlaid on top: eight four-bit items, each a colour,
+    // a palette bit and a "behind the background" priority bit.
     oam_fifo: u32,
-    // The window is armed for the frame by WY and takes over the line when WX
-    // matches; from there the fetcher counts its own tiles and its own lines.
+    // The window has taken over this line.  Once WX matches, whatever was in
+    // the background queue is thrown away and the fetcher restarts against the
+    // window map, counting its own tiles and its own lines from then on.
     wx_trig: bool,
     window_tile_x: u8,
     win_fetching: bool,
     insert_bg: bool,
-    // An object stops the fetcher for six dots plus however long the fetch
-    // already in flight has left to run.  `obj_phase` is where in that it is.
+    // A sprite stops the fetcher for six dots, plus however long the fetch
+    // already in flight has left to run -- so the cost of a sprite depends on
+    // exactly when in the fetcher's six steps it lands.  `obj_phase` tracks
+    // where in that stall we are.
     in_obj: bool,
     obj_phase: u8,
     obj_tile: u8,
@@ -159,19 +409,47 @@ struct Gb {
     dma_dest: u8,
     dma_src: u16,
     dma_acc: u8,
+    // Which line of the window is next.  The window has its own counter because
+    // it only advances on lines the window was actually drawn on -- hide it for
+    // ten lines and it carries on where it left off.
     window_line: u8,
+
+    // --- the clock --------------------------------------------------------
+    // `cycles` is the processor's clock and `prev_cycles` is how far the video
+    // chip and the sound chip have caught up to it.  The processor runs ahead,
+    // and everything else is pulled forward to meet it on demand -- see
+    // `ppu_run`.  Both are u16 and wrap; only their difference is ever used.
     prev_cycles: u16,
     cycles: u16,
+
+    // --- the screen -------------------------------------------------------
+    // What the video chip is drawing right now, and what the window is showing.
+    // They are separate because a frame is only handed over when it is
+    // finished; a half-drawn frame is never displayed.
     frame_buffer: [u32; 23040],
     screen: [u32; 23040],
     presented: bool,
+
     // down up left right start select b a
     keys: [bool; 8],
+
     apu: Apu,
     sgb: Sgb,
 }
 
+// ---------------------------------------------------------------------------
+// Power-on, and the smallest helpers.
+// ---------------------------------------------------------------------------
+
 impl Gb {
+    // The state a real Game Boy is in the instant the boot ROM hands control to
+    // the cartridge.  This emulator has no boot ROM -- it starts at 0x0100 with
+    // the machine already set up, which is exactly where the boot ROM jumps.
+    //
+    // Two values here are load-bearing.  `pc: 256` is 0x0100, the cartridge
+    // entry point.  `sp: 65534` is 0xFFFE, the top of the fast scratch memory,
+    // where the boot ROM leaves the stack.  The rest is zero because the
+    // verification harness overwrites it from a real machine's state anyway.
     fn new(rom: Vec<u8>, extram: MmapMut) -> Gb {
         Gb {
             rom,
@@ -236,11 +514,18 @@ impl Gb {
         }
     }
 
+    // One memory cycle: four ticks of the master clock.  Every instruction is
+    // built out of these, and calling it is how the processor spends time.
+    // Note that nothing else advances here -- the video and sound chips are
+    // pulled forward later, when someone needs them to be current.
     fn tick(&mut self) {
         self.cycles = self.cycles.wrapping_add(4);
     }
 
-    // DIV is the 16-bit T-cycle counter at io[259..261]; FF04 reads its high byte.
+    // DIV, the free-running counter, is sixteen bits spread over two bytes of
+    // `io`; the game can only see the top one.  These two get at the whole
+    // thing, which the sound chip needs -- its timing is driven by a bit
+    // *inside* DIV, so writing DIV can make a note tick early.
     fn div(&self) -> u16 {
         u16::from_le_bytes([self.io[DIV16], self.io[DIV16 + 1]])
     }
@@ -263,9 +548,14 @@ impl Gb {
         }
     }
 
-    // Mode 0 for the first three dots of a line, then the OAM scan, then mode 3
-    // until the last pixel has left the fetcher, then mode 0 again.  Pokemon
-    // polls this for h-blank in the wavy screen effect.
+    // What the status register's two mode bits read right now.
+    //
+    // In the clean version of the story a line goes mode 2, mode 3, mode 0, and
+    // v-blank lines are mode 1.  In reality every one of those boundaries has an
+    // exception, and this function is almost entirely exceptions.  Blue polls
+    // this register in a tight loop to find h-blank -- that is how the wavy
+    // water effect knows when it is safe to write SCX -- so every one of them
+    // is reachable.
     fn stat_mode(&self) -> u8 {
         if self.io[LCDC] & 128 == 0 {
             // A dark panel reports mode 0, whatever the counters say
@@ -310,11 +600,19 @@ impl Gb {
             && (self.mode3_end == 0 || self.ppu_dot < self.mode3_end)
     }
 
-    // FF00's low nibble is not computed when the CPU reads it: the matrix is
-    // wired to the register continuously, and a bit falling from 1 to 0 -- a key
-    // pressed, or a line becoming selected over a key already held -- raises the
-    // joypad interrupt.  Pokemon never enables it, but SameBoy still sets the
-    // flag, so IF only matches if this does too.
+    // The buttons.
+    //
+    // There are eight, and only four bits to read them through, so they are
+    // wired as a two-by-four matrix: you write two select bits to say which
+    // half you want, then read the four buttons of that half.  Note the sense
+    // is inverted -- a *zero* bit means pressed.
+    //
+    // The subtlety is that the low nibble is not computed when the processor
+    // reads it.  The matrix is wired to the register continuously, so a bit
+    // falling from 1 to 0 -- a key going down, or a line becoming selected over
+    // a key already held -- raises the joypad interrupt at that instant.  Blue
+    // never enables that interrupt, but the flag still goes up, and the flag is
+    // compared against SameBoy, so it has to be right anyway.
     fn update_joyp(&mut self) {
         let prev = self.io[JOYP] & 15;
         let k = self.keys.map(|k| k as u8);
@@ -360,6 +658,10 @@ impl Gb {
         self.update_joyp();
     }
 
+    // Read a register pair as one sixteen-bit value.  This is the whole payoff
+    // of the scrambled REG8_GROUP layout: because the pairs are stored in
+    // little-endian order, "read BC" is a two-byte read at a fixed offset, not
+    // a shift-and-or.  i is 0=BC 1=DE 2=HL 3=AF.
     fn r16(&self, i: usize) -> u16 {
         u16::from_le_bytes([self.reg8[2 * i], self.reg8[2 * i + 1]])
     }
@@ -376,6 +678,12 @@ impl Gb {
         self.set_r16(2, v)
     }
 
+    // Instructions that take a sixteen-bit register name encode it in two bits,
+    // but two different families of instruction decode those bits differently.
+    // Arithmetic and loads mean BC DE HL SP; push and pop mean BC DE HL AF.
+    // These two functions are those two decodings, and having them named keeps
+    // the giant opcode match in `step` readable.
+
     // BC DE HL SP
     fn group1(&self, i: usize) -> u16 {
         if i == 3 { self.sp } else { self.r16(i) }
@@ -385,16 +693,22 @@ impl Gb {
         if i == 3 { self.sp = v } else { self.set_r16(i, v) }
     }
 
-    // BC DE HL HL
+    // BC DE HL HL -- used by the load-and-increment/decrement family, where the
+    // two high encodings both mean HL (one post-increments, one post-decrements).
     fn group2(&self, i: usize) -> u16 {
         self.r16(if i == 3 { 2 } else { i })
     }
 
-    // `incomplete` marks a frame that is not a drawn one: the refresh that keeps
-    // the cadence while the LCD is dark, and the one forced out when it comes
-    // back on after a long gap.  SameBoy calls both of those v-blanks too --
-    // GB_VBLANK_TYPE_LCD_OFF and _ARTIFICIAL -- and passes the same distinction
-    // into GB_sgb_render, where it decides whether the SGB takes a new picture.
+    // Hand a finished frame to the screen.
+    //
+    // `incomplete` marks a refresh that is not a drawn frame: the one that keeps
+    // the cadence going while the screen is off, and the one forced out when it
+    // comes back on after a long gap.  Both are real refreshes as far as the
+    // display is concerned -- the screen still has to be fed -- but neither
+    // carries new picture, and the Super Game Boy uses that distinction to
+    // decide whether to take a new snapshot.  SameBoy draws the same line, with
+    // the same consequence, under the names GB_VBLANK_TYPE_LCD_OFF and
+    // _ARTIFICIAL.
     fn present(&mut self, incomplete: bool) {
         // PG_VBLOG, the other half of the tester's SB_VBLOG: one line per
         // refresh, so the two emulators' ideas of what a frame is can be laid
@@ -426,8 +740,39 @@ impl Gb {
         self.presented = true;
         self.since_present = 0;
     }
+}
 
+// ---------------------------------------------------------------------------
+// The bus.
+//
+// One function for every read and every write the processor makes.  Reads and
+// writes share it because on this machine they are the same operation with a
+// direction bit -- and because much of the interesting behaviour (the video
+// chip holding the bus, a register that reads back differently from what was
+// written) applies to both.
+//
+// The memory map, by the top three bits of the address:
+//
+//   0x0000  cartridge bank 0        fixed
+//   0x2000  cartridge bank 0        writes here pick the bank for 0x4000
+//   0x4000  cartridge bank N        switchable
+//   0x6000  cartridge bank N        writes here pick the save-memory bank
+//   0x8000  video memory            unreachable while the chip is drawing
+//   0xA000  save memory             on the cartridge, battery-backed
+//   0xC000  work memory
+//   0xE000  work memory again       a mirror, and games do use it
+//   0xFE00  sprite table, registers, fast scratch
+//
+// Note the cartridge's "write" ranges are not writable memory at all -- the
+// cartridge has no RAM there.  Writing to them is how you talk to the chip on
+// the cartridge that does the bank switching.
+// ---------------------------------------------------------------------------
+
+impl Gb {
     fn mem8(&mut self, addr: u16, val: u8, write: bool) -> u8 {
+        // Every access costs one memory cycle, and spending it *first* matters:
+        // the video chip is a dot further on by the time the access lands, and
+        // that dot decides whether a write to video memory survives.
         self.tick();
         let a = addr as usize;
         match addr >> 13 {
@@ -484,14 +829,20 @@ impl Gb {
                 self.extram[a]
             }
 
+            // 0xFE00 and up: the sprite table, the control panel, and the fast
+            // scratch memory.  This is where an access stops being memory and
+            // starts being a conversation with the hardware, so it is by far the
+            // longest arm of the match.
             7 if addr >= 0xFE00 => {
-                // The access lands on this memory cycle, so let the PPU catch up to
-                // just before it; a read sees that moment, and the rest of the cycle
-                // runs with whatever a write left behind.
+                // The access lands on *this* memory cycle, so drag the video
+                // chip up to just before it.  A read then sees exactly that
+                // moment, and the remaining three cycles run with whatever the
+                // write left behind.  Getting this catch-up wrong by one dot is
+                // the single most common way to break this emulator.
                 self.ppu_run(self.cycles.wrapping_sub(4));
 
+                // The sound chip owns 0xFF10..=0xFF3F outright.
                 if (0xFF10..=0xFF3F).contains(&addr) {
-                    // FF10-FF3F belong to the APU
                     if write {
                         self.apu_write(addr, val);
                     }
@@ -499,8 +850,14 @@ impl Gb {
                 }
 
                 if write {
+                    // 0xFF46 starts a sprite-table DMA: 160 bytes copied from
+                    // anywhere in memory into the sprite table.  It is not
+                    // instant -- one idle cycle, then a byte per memory cycle,
+                    // 161 in all -- and while it runs the processor cannot
+                    // usefully touch most of memory.  That is why every Game Boy
+                    // game copies a tiny wait loop into fast scratch memory and
+                    // spins there.  0xA1 in dma_dest means "not running".
                     if addr == 0xFF46 {
-                        // One idle cycle, then a byte a cycle; 0xA1 means done.
                         self.dma_dest = 0xFF;
                         self.dma_src = (val as u16) << 8;
                         self.dma_acc = 0;
@@ -530,11 +887,21 @@ impl Gb {
                         }
                         self.ppu_run(self.cycles.wrapping_sub(3));
                     }
+                    // Writing the button register does two jobs at once.  On a
+                    // Super Game Boy the two select bits are also the serial
+                    // line to the console, so every write is a bit of a packet
+                    // -- that is `sgb_write`.  And on a real Game Boy the matrix
+                    // takes a few cycles to rewire when the selection changes,
+                    // during which *both* halves are wired at once and a read
+                    // sees buttons from both.  Gen 1 reads this register six to
+                    // ten times in a row precisely because of that.
                     if addr == 0xFF00 {
                         if self.sgb.on {
                             self.sgb_write(val);
                         }
                         if (self.io[JOYP] ^ val) & 0x30 != 0 {
+                            // A Game Boy Color switches instantly, so the
+                            // speedrun's AGB run never sees any of this.
                             if !self.agb {
                                 if self.joyp_delay != 0 {
                                     self.io[JOYP] = (self.joyp_switch & 0xF0) | (self.io[JOYP] & 0x0F);
@@ -586,6 +953,8 @@ impl Gb {
                     }
                     return self.io[JOYP];
                 }
+                // 0xFF41 is the status register.  Only its mode bits are
+                // computed -- the rest is whatever was written.
                 if addr == 0xFF41 {
                     return self.stat_mode();
                 }
@@ -604,6 +973,21 @@ impl Gb {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // CPU odds and ends.  Everything here is in service of `step`, the big
+    // opcode match further down.
+    // -------------------------------------------------------------------------
+
+    // F holds four flags in its top four bits and always-zero in its low four:
+    //
+    //     bit 7  Z  the result was zero
+    //     bit 6  N  the last operation was a subtraction
+    //     bit 5  H  a carry happened out of bit 3 (the "half" carry)
+    //     bit 4  C  a carry happened out of bit 7
+    //
+    // `mask` says which of the old flags to keep -- an instruction that only
+    // touches Z passes a mask with the other three bits set.  `nz` is inverted
+    // (it is "not zero") because that is how every caller already has it.
     fn set_flags(&mut self, mask: u8, nz: bool, n: bool, h: bool, c: bool) {
         self.reg8[F] = self.reg8[F] & mask
             | (!nz as u8) << 7
@@ -612,12 +996,17 @@ impl Gb {
             | (c as u8) << 4;
     }
 
+    // The Game Boy is little-endian and has an 8-bit bus, so a 16-bit read is
+    // two 8-bit reads, low byte first.  Each one costs a machine cycle -- that
+    // is `mem8`'s job, not ours.
     fn read16(&mut self, addr: u16) -> u16 {
         let lo = self.mem8(addr, 0, false);
         let hi = self.mem8(addr.wrapping_add(1), 0, false);
         (hi as u16) << 8 | lo as u16
     }
 
+    // Read the byte under PC and step past it.  Opcodes and their immediate
+    // operands all come through here.
     fn fetch8(&mut self) -> u8 {
         let v = self.mem8(self.pc, 0, false);
         self.pc = self.pc.wrapping_add(1);
@@ -630,12 +1019,16 @@ impl Gb {
         v
     }
 
+    // The stack grows downwards, so a pop reads then adds.
     fn pop16(&mut self) -> u16 {
         let v = self.read16(self.sp);
         self.sp = self.sp.wrapping_add(2);
         v
     }
 
+    // ...and a push subtracts then writes, high byte first.  The extra `tick`
+    // is real: a push takes four machine cycles, one more than its two writes
+    // and its opcode fetch account for.
     fn push(&mut self, val: u16) {
         self.sp = self.sp.wrapping_sub(1);
         self.mem8(self.sp, (val >> 8) as u8, true);
@@ -644,6 +1037,10 @@ impl Gb {
         self.tick();
     }
 
+    // Most opcodes encode their operand register in three bits, in the order
+    // B C D E H L (HL) A -- where slot 6 is not a register at all but "the byte
+    // that HL points at".  This routes those three bits to a register or to
+    // memory, for a read or a write, so the opcode table does not have to.
     fn reg8_access(&mut self, val: u8, write: bool, o: u8) -> u8 {
         let o = (o & 7) as usize;
         if o == 6 {
@@ -663,6 +1060,40 @@ impl Gb {
     }
 
 
+    // -------------------------------------------------------------------------
+    // The picture processing unit.
+    //
+    // The PPU draws one pixel per dot, left to right, and it does not have a
+    // frame buffer to draw from -- it builds each line as it goes, out of two
+    // parallel machines:
+    //
+    //   the *fetcher*, which walks the background/window tile map eight pixels
+    //   at a time.  Six steps, two dots each: work out the tile map address,
+    //   read the tile number, work out the low bitplane's address, read it, the
+    //   same for the high bitplane, then push all eight pixels into a queue.
+    //   If the queue is not empty the push simply retries next dot -- that is
+    //   the whole of the fetcher's flow control.
+    //
+    //   the *queue* (the FIFO), which the panel drains one pixel per dot.  When
+    //   an object overlaps the current pixel the fetcher is *interrupted*:
+    //   whatever it was doing is abandoned, the object's row is fetched, its
+    //   pixels are painted underneath the ones already queued, and only then
+    //   does the background fetch start again.  Every one of those interruptions
+    //   costs dots, which is why a line is not a fixed length and why mode 3
+    //   ends at a different dot on almost every line.
+    //
+    // Two things routinely surprise people reading this the first time:
+    //
+    //   the first `SCX & 7` pixels of every line are fetched and then thrown
+    //   away, which is how fine horizontal scrolling works at all; and
+    //
+    //   the window is not drawn over the background, it *replaces* it -- the
+    //   fetcher is reset and restarted at the window's tile map, and the
+    //   background does not come back for the rest of the line.
+    // -------------------------------------------------------------------------
+
+    // Video RAM is 8 KiB mirrored across a 16 KiB hole; the PPU's own reads go
+    // through here and are never blocked, only the CPU's are.
     fn vram(&self, a: u16) -> u8 {
         self.video_ram[a as usize & 8191]
     }
@@ -673,6 +1104,9 @@ impl Gb {
         if self.wx_trig { self.window_line } else { self.line.wrapping_add(self.io[SCY]) }
     }
 
+    // Tiles live in one of two overlapping windows of VRAM, chosen by LCDC bit
+    // 4: either 0x0000 upwards with an unsigned tile number, or 0x1000 with a
+    // signed one, so the two halves of the middle block are shared.
     fn tile_base(&self) -> u16 {
         if self.io[LCDC] & 16 != 0 {
             self.cur_tile as u16 * 16
@@ -685,8 +1119,10 @@ impl Gb {
     // waits for the FIFO to drain before it can hand over its eight pixels.
     fn fetch_step(&mut self) {
         match self.fetch_state {
+            // Step 0: where in the tile map does this tile live?
             0 => {
                 let lcdc = self.io[LCDC];
+                // Turning the window off mid-line un-arms it immediately.
                 if lcdc & 32 == 0 {
                     self.wx_trig = false;
                 }
@@ -695,6 +1131,8 @@ impl Gb {
                 let y = self.fetcher_y();
                 let x = if self.wx_trig {
                     self.window_tile_x
+                // The very first fetch of a line -- the one whose pixels are
+                // about to be discarded -- uses SCX directly.
                 } else if self.pil.wrapping_add(16) < 8 {
                     self.io[SCX] >> 3
                 } else {
@@ -706,10 +1144,14 @@ impl Gb {
                 self.tile_addr = map + x as u16 + (y as u16 / 8) * 32;
                 self.fetch_state = 1;
             }
+            // Step 1: read the tile number.
             1 => {
                 self.cur_tile = self.vram(self.tile_addr);
                 self.fetch_state = 2;
             }
+            // Steps 2-5: address and read the two bitplanes of that tile's row.
+            // A tile is 8x8 two-bit pixels stored as two bytes per row, one bit
+            // of each pixel in each byte.
             2 => {
                 let y = self.fetcher_y();
                 self.data_addr = self.tile_base() + (y & 7) as u16 * 2;
@@ -735,6 +1177,8 @@ impl Gb {
         }
     }
 
+    // Hand the eight fetched pixels to the queue -- but only if it is empty.
+    // If it is not, the fetcher parks in state 6 and tries again next dot.
     fn fetch_push(&mut self) {
         self.fetch_state = 6;
         if self.bg_size != 0 {
@@ -754,6 +1198,8 @@ impl Gb {
                 return;
             }
         }
+        // Interleave the two bitplanes into eight 2-bit pixels, leftmost in the
+        // high bits, so draining the queue is a shift.
         let (lo, hi) = (self.tile_data[0] as u16, self.tile_data[1] as u16);
         let mut f = 0u16;
         for k in 0..8 {
@@ -772,6 +1218,8 @@ impl Gb {
         if r > 0xF0 { 0 } else { r }
     }
 
+    // Which row of the object's tile this scanline wants, accounting for a
+    // vertical flip.  Objects here are always 8x8 -- Blue never uses 8x16.
     fn obj_line_addr(&self) -> u16 {
         let mut ty = self.line.wrapping_sub(self.objs[self.n_objs as usize - 1][0]) & 7;
         if self.obj_flags & 64 != 0 {
@@ -2025,9 +2473,9 @@ fn main() {
 // write, the noise channel's delayed start and its NR43 glitch step, the
 // length-enable glitch, the skipped first sequencer step after power-on, the
 // sweep overflow check.  Everything SameBoy models only for the CGB, and the
-// DMG glitches Blue never manages to hit, are left out; VERIFY.md lists them
-// and the measurement that says so.  Above this line the emulator only calls
-// apu_run, apu_read and apu_write.
+// DMG glitches Blue never manages to hit, are left out; verify/README.md lists
+// them and the measurement that says so.  Above this line the emulator only
+// calls apu_run, apu_read and apu_write.
 // =============================================================================
 
 // io indices of FF10-FF3F
