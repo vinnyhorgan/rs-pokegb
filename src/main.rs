@@ -912,9 +912,21 @@ impl Gb {
                             self.sgb_write(val);
                         }
                         if (self.io[JOYP] ^ val) & 0x30 != 0 {
-                            // A Game Boy Color switches instantly, so the
-                            // speedrun's AGB run never sees any of this.
-                            if !self.agb {
+                            // Only a DMG has the matrix to rewire.  A Game Boy
+                            // Color switches instantly, so the speedrun's AGB
+                            // run never sees any of this -- and on a Super Game
+                            // Boy the lines are not a matrix at all: the console
+                            // drives them digitally through the ICD2, so there
+                            // is nothing to settle.  SameBoy gates the same two
+                            // models out (`!GB_is_cgb && !GB_is_sgb` in
+                            // `Core/memory.c`), and until this matched it, the
+                            // first of Blue's ten reads of FF00 came back with
+                            // both halves of the matrix wired together on an SGB
+                            // where SameBoy had already settled -- fifteen
+                            // instructions out of 33.6 million, every one of
+                            // them a value the game reads again and throws away,
+                            // and invisible to every frame hash.
+                            if !self.agb && !self.sgb.on {
                                 if self.joyp_delay != 0 {
                                     self.io[JOYP] = (self.joyp_switch & 0xF0) | (self.io[JOYP] & 0x0F);
                                 }
