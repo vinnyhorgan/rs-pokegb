@@ -2,8 +2,8 @@
 # Run Pokemon Blue through SameBoy and rs-pokegb as a Super Game Boy and diff
 # the colours.
 #
-#   verify/sgb.sh <path to a patched SameBoy tree> [frames]
-#   verify/sgb.sh --rs-only [frames]       reuse SameBoy's side, ~15 s
+#   verify/sgb.sh <path to a patched SameBoy tree> [frames]     both sides, ~50 s
+#   verify/sgb.sh --rs-only [frames]       reuse SameBoy's side, ~25 s
 #
 # This is the only tape here that can see a colour.  Every other tape reduces
 # the panel to four shades, so a palette could be wrong in all of them and
@@ -32,7 +32,13 @@ if [ "${1:-}" = "--rs-only" ]; then RS_ONLY=1; shift; else
     SB=${1:?usage: verify/sgb.sh <sameboy tree> [frames]  |  verify/sgb.sh --rs-only [frames]}
     shift
 fi
-FRAMES=${1:-2170}
+# The same 9500-frame walk the DMG tape runs, because a short SGB tape is a
+# waste of the only comparison here that can see a colour: the first 2170 frames
+# never leave the intro and the title screen, and the palettes the game picks per
+# room are all past that.  The extra frames took the tape from five distinct
+# palette sets to six and from 403 colour frames to 785, and they are what found
+# the SGB key-matrix delay.
+FRAMES=${1:-9500}
 
 [ -f "$ROOT/rom.gb" ] || { echo "rom.gb not found in $ROOT" >&2; exit 1; }
 
@@ -77,7 +83,7 @@ step python3 "$HERE/compare_sgb.py" "$WORK/sb/state.txt" "$WORK/rs/state.txt"
 
 # Deterministic, so the whole summary is checked in: this catches a comparison
 # quietly covering less than it used to while still printing "identical".
-if [ "$FRAMES" -eq 2170 ]; then
+if [ "$FRAMES" -eq 9500 ]; then
     echo
     echo "== against verify/expected-sgb.txt"
     if diff -u "$HERE/expected-sgb.txt" "$SUMMARY"; then
