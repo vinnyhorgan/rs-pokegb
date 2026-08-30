@@ -3053,9 +3053,14 @@ impl App {
     // A state file carries the sample rate of the machine that wrote it, and a
     // brand new `Gb` carries none at all, so this is called after both.
     fn retune(&mut self) {
-        if let Some(audio) = &self.audio {
-            apu_tune(&mut self.gb.apu, audio.rate);
-        }
+        apu_tune(&mut self.gb.apu, self.audio.as_ref().map_or(0, |a| a.rate));
+        // With no sound device nothing drains `apu.out`, and a state file
+        // written on a machine that had one carries its sample rate: the APU
+        // would come back rendering into a buffer no one ever empties, a third
+        // of a megabyte a second, copied again into every rewind snapshot.
+        // Handing it a rate of zero is what stops it rendering at all, so the
+        // `None` case has to be said out loud rather than skipped.
+        self.gb.apu.out.clear();
     }
 
     fn reset(&mut self) {
@@ -4856,6 +4861,10 @@ impl Gb {
 // rate of zero renders no samples at all: the ring then never refills, the frame
 // loop reads that as "the sound card is starving" and runs the game at about two
 // thousand frames a second.  That was Ctrl+R for one release.
+//
+// A rate of zero is the deliberate way to say there is no sound card at all:
+// `apu_output` renders nothing at zero, and the high-pass coefficient works out
+// to `0.999958^inf`, which is 0.0 rather than a NaN.
 fn apu_tune(apu: &mut Apu, rate: u32) {
     apu.sample_rate = rate;
     apu.highpass_rate = 0.999958f64.powf(CLOCK as f64 / rate as f64) as f32;
