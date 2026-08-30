@@ -463,7 +463,19 @@ impl Gb {
     // the `Arc` it already has rather than copying a megabyte twice to build an
     // identical one.
     fn new(rom: impl Into<Arc<[u8]>>, extram: Vec<u8>) -> Gb {
-        let rom: Arc<[u8]> = rom.into();
+        let mut rom: Arc<[u8]> = rom.into();
+        // The bank register masks the bank number with `rom.len() - 1`, and
+        // every read past that indexes without checking, so the cartridge has
+        // to be a power of two of at least two banks or the mask is not a mask.
+        // A real cartridge always is.  A file that is not a cartridge at all is
+        // not, and that used to be an index-out-of-bounds panic on the first
+        // instruction rather than a machine quietly running nonsense.  Pad with
+        // 0xFF, which is what an unpopulated ROM chip reads as.
+        if rom.len() < 0x8000 || !rom.len().is_power_of_two() {
+            let mut padded = vec![0xFF; rom.len().next_power_of_two().max(0x8000)];
+            padded[..rom.len()].copy_from_slice(&rom);
+            rom = padded.into();
+        }
         Gb {
             rom,
             rom1: 0,
@@ -3676,6 +3688,14 @@ fn main() {
         eprintln!("usage: rs-pokegb [path to a Pokemon Blue ROM]   (default: rom.gb)");
         std::process::exit(1);
     });
+    // Not an identity check -- this emulator will happily try to run anything
+    // and show you what it gets.  It is only that a file too small to hold a
+    // cartridge header is far more likely to be a typo than a cartridge, and
+    // saying so beats a black window.
+    if rom.len() < 0x8000 {
+        eprintln!("rs-pokegb: {path} is {} bytes; the smallest cartridge is 32768", rom.len());
+        std::process::exit(1);
+    }
     let rom_path = std::path::PathBuf::from(&path);
     let sav_path = rom_path.with_extension("sav");
 
