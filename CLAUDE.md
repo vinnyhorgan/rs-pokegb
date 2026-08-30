@@ -37,10 +37,10 @@ report prettier, and the comparison scripts already account for them.
 
 ```
 verify/build.sh                                     regenerate + build harness
-verify/quick.sh                                     DMG, rs side only     ~25 s
-verify/sgb.sh --rs-only                             SGB colour, rs side   ~25 s
+verify/quick.sh                                     DMG, rs side only     ~20 s
+verify/sgb.sh --rs-only                             SGB colour, rs side   ~20 s
 verify/sgb.sh ~/blue/SameBoy                        SGB colour, both      ~50 s
-verify/run.sh ~/blue/SameBoy                        DMG, everything      ~7 min
+verify/run.sh ~/blue/SameBoy                        DMG, everything       ~60 s
 verify/tas/deep.sh --rs-only 42000                  AGB, 13 cols + lockstep  ~70 s
 verify/tas/deep.sh --rs-only                        AGB, whole movie      ~9 min
 verify/tas/deep.sh ~/blue/pokemon_blue.gb ~/blue/cgb_agb_boot.bin   ~16 min

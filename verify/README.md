@@ -4,7 +4,7 @@ rs-pokegb claims to run Pokémon Blue as accurately as SameBoy does. This
 directory is the evidence for that claim and the machinery to reproduce it.
 
 ```
-verify/run.sh /path/to/patched/SameBoy        # ~5 minutes, 9500 frames
+verify/run.sh /path/to/patched/SameBoy        # ~1 minute, 9500 frames
 ```
 
 It exits non-zero if anything differs.
