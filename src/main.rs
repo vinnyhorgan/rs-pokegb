@@ -1939,7 +1939,7 @@ impl Gb {
                     }
                     let a = if f & 64 != 0 { a.wrapping_sub(tmp8) } else { a.wrapping_add(tmp8) };
                     self.reg8[A] = a;
-                    self.set_flags(65, a != 0, false, false, carry);
+                    self.set_flags(64, a != 0, false, false, carry);
                 }
 
                 0x2F => {
