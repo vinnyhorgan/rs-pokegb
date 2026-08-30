@@ -1167,8 +1167,9 @@ impl Gb {
     //   background does not come back for the rest of the line.
     // -------------------------------------------------------------------------
 
-    // Video RAM is 8 KiB mirrored across a 16 KiB hole; the PPU's own reads go
-    // through here and are never blocked, only the CPU's are.
+    // The 8 KiB of video RAM, addressed from its own base rather than from
+    // 0x8000.  Everything the PPU fetches for itself comes through here, and
+    // none of it is ever blocked -- only the CPU's accesses are, in `mem8`.
     fn vram(&self, a: u16) -> u8 {
         self.video_ram[a as usize & 8191]
     }
@@ -1190,8 +1191,10 @@ impl Gb {
         }
     }
 
-    // Six steps of two dots each -- address, then read -- and then a push that
-    // waits for the FIFO to drain before it can hand over its eight pixels.
+    // One dot of the background fetcher.  Six of them make a tile: three pairs
+    // of address-then-read, for the tile number and the two bitplanes of its
+    // row.  Then a seventh state that waits, however many dots it takes, for
+    // the queue to drain before it can hand over the eight pixels.
     fn fetch_step(&mut self) {
         match self.fetch_state {
             // Step 0: where in the tile map does this tile live?
@@ -1493,10 +1496,12 @@ impl Gb {
         *cell.get_or_init(|| std::env::var(k).is_ok())
     }
 
-    // One dot of mode 3, and the busiest function in the file.  In order: if an
-    // object fetch has the bus, it gets the dot; otherwise check whether the
-    // window starts here, check whether an object starts here, and only if
-    // neither does draw a pixel and advance the fetcher.
+    // One dot of mode 3, and the busiest function in the file.  In order: an
+    // object fetch already in flight takes the dot and nothing else happens.
+    // Otherwise the window may take the line over here -- which restarts the
+    // fetcher but does not consume the dot -- and then an object may start
+    // here, which does.  If no object starts, the dot draws a pixel and steps
+    // the fetcher.
     fn m3_dot(&mut self) {
         if self.obj_phase != 0 {
             self.obj_dot();
@@ -1531,8 +1536,10 @@ impl Gb {
             self.insert_bg = true;
         }
         // `objs` was filled during mode 2 and is sorted so the next one to draw
-        // is on the end.  Anything the panel has already passed is dropped --
-        // objects can share an X, and only the first of them is drawn.
+        // is on the end.  Anything the panel has already passed is dropped.
+        // Objects can share an X, and all of them are fetched: `obj_dot` comes
+        // straight back here for the next one, and `overlay_object` gives each
+        // pixel to whichever got there first.
         let xm = self.x_match();
         while self.n_objs != 0 && self.objs[self.n_objs as usize - 1][1] < xm {
             self.n_objs -= 1;
