@@ -1366,10 +1366,9 @@ impl Gb {
         // The pixels the fractional scroll throws away.  Which of them goes is
         // decided here rather than by a counter, because the window restarting
         // mid-line can move where the boundary falls.
+        // This runs only for pil in 240..=247 -- the eight discardable pixels.
         if self.pil.wrapping_add(16) < 8 {
-            if self.pil == 239 {
-                self.pil = 240;
-            } else if self.pil & 7 == self.io[SCX] & 7
+            if self.pil & 7 == self.io[SCX] & 7
                 || (self.win_fetching && self.pil & 7 == 6 && self.io[SCX] & 7 == 7)
             {
                 self.pil = 248;
@@ -1551,27 +1550,19 @@ impl Gb {
             self.obj_dot();
             return;
         }
-        self.in_obj = false;
         self.render_pixel();
         self.fetch_step();
     }
 
-    // Mode 3 is over -- h-blank starts.  Anything the panel did not reach is
-    // filled in, and the window is disarmed for the line.
+    // Mode 3 is over -- h-blank starts.  The caller gets here on the dot the
+    // hundred and sixtieth pixel was pushed, so `lcd_x` is 160 and the line is
+    // whole: `pil` and `lcd_x` are stepped together by `render_pixel` and
+    // nothing else moves either of them once the discards are done.  There used
+    // to be a loop here filling a short line with its last colour; it was
+    // measured across all three tapes and ran zero times.
     fn m3_end(&mut self) {
         self.m3 = false;
         self.pil = 240;
-        // If the fetcher outran the pixels, the rest of the line holds the last
-        // colour it managed to put down.
-        while self.lcd_x < 160 {
-            let i = self.line as usize * 160 + self.lcd_x as usize;
-            self.frame_buffer[i] = if self.lcd_x == 0 { PALETTE[0] } else { self.frame_buffer[i - 1] };
-            if self.sgb.on && self.lcd_line < 144 {
-                let j = self.lcd_line as usize * 160 + self.lcd_x as usize;
-                self.sgb.shade[j] = if self.lcd_x == 0 { 0 } else { self.sgb.shade[j - 1] };
-            }
-            self.lcd_x += 1;
-        }
         // The window's own line counter restarts each frame.  255 rather than 0
         // because the first line the window appears on increments it first.
         if self.line == 143 {
