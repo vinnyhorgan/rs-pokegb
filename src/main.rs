@@ -2690,6 +2690,9 @@ struct App {
     pixels: Option<Pixels<'static>>,
     audio: Option<Audio>,
     sav: File,
+    // What the .sav on disk currently holds, so that the only writes to it are
+    // the ones that would change it.
+    saved: Vec<u8>,
     // Where the ROM is, so that save states can sit beside it like the .sav
     // does, and where the .sav itself went.
     rom_path: std::path::PathBuf,
@@ -3364,18 +3367,25 @@ impl App {
             self.gb.apu.out.clear();
         }
 
-        // The game only writes save RAM when it is actually saving, so this
-        // fires a handful of times per save and never otherwise.
+        // `sram_dirty` only says the machine touched cartridge RAM.  Blue sets
+        // it a few times per save and never otherwise, but rewinding and loading
+        // a state set it too, sixty times a second, with bytes that are usually
+        // the ones already on disk.  Comparing 32 KB is some thousands of times
+        // cheaper than writing it, and without the comparison a held Q puts two
+        // megabytes a second through the file for nothing.
         if self.gb.sram_dirty {
             self.gb.sram_dirty = false;
-            let ok = self.sav.rewind().is_ok()
-                && self.sav.write_all(&self.gb.extram).is_ok()
-                && self.sav.set_len(32768).is_ok();
-            // The player has to be told.  A battery save that silently did not
-            // happen is the worst thing this program could do to someone.
-            if !ok {
-                self.say("SAVE FAILED");
-                eprintln!("could not write {}", self.sav_path.display());
+            if self.saved != self.gb.extram {
+                self.saved.copy_from_slice(&self.gb.extram);
+                let ok = self.sav.rewind().is_ok()
+                    && self.sav.write_all(&self.gb.extram).is_ok()
+                    && self.sav.set_len(32768).is_ok();
+                // The player has to be told.  A battery save that silently did
+                // not happen is the worst thing this program could do to someone.
+                if !ok {
+                    self.say("SAVE FAILED");
+                    eprintln!("could not write {}", self.sav_path.display());
+                }
             }
         }
         due > 0 || self.paused || self.rewinding || self.toast_left > 0
@@ -3500,6 +3510,9 @@ fn main() {
         .open(&sav_path).unwrap();
     let mut extram = fs::read(&sav_path).unwrap_or_default();
     extram.resize(32768, 0);
+    // What is on disk right now, so the first thing the game writes is compared
+    // against the truth rather than against zeros.
+    let saved = extram.clone();
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -3519,6 +3532,7 @@ fn main() {
         pixels: None,
         audio,
         sav,
+        saved,
         rom_path,
         sav_path,
         frame: vec![0; 160 * 144 * 4],
