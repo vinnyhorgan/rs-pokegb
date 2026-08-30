@@ -70,7 +70,12 @@ step python3 "$HERE/../compare_state.py" "$W/deep/sb/hash.txt" "$W/deep/pg/hash.
 if [ -s "$W/deep/sb/blocks.txt" ]; then
     echo | tee -a "$SUMMARY"
     echo "-- instruction lockstep" | tee -a "$SUMMARY"
-    step python3 "$HERE/../compare_exec.py" "$W/deep/sb/blocks.txt" "$W/deep/pg/blocks.txt"
+    # A run shorter than the whole movie is short on purpose, and the
+    # comparator has to be told so -- otherwise rs-pokegb's 1990 blocks against
+    # SameBoy's 16026 read as an emulator that stopped.
+    SHORT=
+    [ "$N" = "${FULL:-}" ] || SHORT=--short-ok
+    step python3 "$HERE/../compare_exec.py" "$W/deep/sb/blocks.txt" "$W/deep/pg/blocks.txt" $SHORT
 else
     # Loudly, and into the summary.  This used to be one quiet line on stdout,
     # so a --rs-only run with no SameBoy blocks to hand dropped the entire

@@ -25,6 +25,11 @@ opts = dict(a[2:].split('=', 1) for a in sys.argv[1:] if a.startswith('--') and 
 sb, rs = args[0], args[1]
 anchor = opts.get('anchor', '2024')
 context = int(opts.get('context', 6))
+# One side being deliberately shorter than the other -- deep.sh's `--rs-only N`
+# runs rs-pokegb for a fraction of the movie against a full SameBoy hash -- is
+# the one case where "rs-pokegb produced far fewer blocks" is not a fault.  The
+# caller has to say so; the default is to treat it as one.
+short_ok = '--short-ok' in sys.argv[1:]
 
 
 def is_blocks(fn):
@@ -70,7 +75,7 @@ if is_blocks(sb):
             # producing a fraction of the other's blocks is an emulator that
             # stopped, not a tape that ran out, and forgiving it printed
             # "identical over 5 full blocks" and exited 0.
-            if n < 0.9 * max(len(a), len(b)):
+            if not short_ok and n < 0.9 * max(len(a), len(b)):
                 print(f"one side stopped early: {len(a)} blocks from SameBoy, "
                       f"{len(b)} from rs-pokegb")
                 sys.exit(1)
