@@ -81,6 +81,7 @@
 
 use pixels::{Pixels, SurfaceTexture};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, Write};
 use std::sync::Arc;
@@ -2513,6 +2514,11 @@ struct App {
     rewind: VecDeque<Box<Gb>>,
     since_snapshot: u32,
 
+    // When the next frame is due with no sound device to pace against, and when
+    // the picture may next be redrawn.
+    next_frame: Instant,
+    next_present: Instant,
+
     toast: String,
     toast_left: u32,
     shots: u32,
@@ -2606,9 +2612,12 @@ impl App {
     // The pause screen, which is also the manual.  Anything the emulator can do
     // is on it; there is nowhere else to look.
     fn draw_pause(buf: &mut [u8]) {
+        // Hard enough that the game underneath cannot compete with the text.
+        // A fifth was not: Blue's menus are mostly white, and white over five is
+        // still brighter than the panel this draws on.
         for px in buf.as_chunks_mut::<4>().0 {
             for ch in &mut px[..3] {
-                *ch /= 5;
+                *ch /= 8;
             }
         }
         const KEYS: [(&str, &str); 14] = [
@@ -2650,13 +2659,13 @@ impl App {
             None
         };
         if let Some(m) = mark {
-            Self::box_fill(buf, 148, 2, 11, 11, [16, 16, 16]);
-            Self::text(buf, 150, 3, m, [255, 214, 92]);
+            Self::box_fill(buf, 146, 2, 12, 12, [16, 16, 16]);
+            Self::text(buf, 149, 4, m, [255, 214, 92]);
         }
         if self.toast_left > 0 {
             let w = Self::text_w(&self.toast);
             Self::box_fill(buf, 2, 130, w + 6, 12, [16, 16, 16]);
-            Self::text(buf, 5, 132, &self.toast, [255, 255, 255]);
+            Self::text(buf, 5, 131, &self.toast, [255, 255, 255]);
         }
     }
 }
@@ -2870,12 +2879,28 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
-                self.advance();
                 self.present();
             }
 
             _ => {}
         }
+    }
+
+    // winit calls this every time round the loop, which -- with the control flow
+    // set to wake a millisecond from now -- is a thousand times a second.  That
+    // is the emulator's heartbeat: `advance` decides how much of it is actually
+    // due, and the picture is asked for separately, at most sixty times a
+    // second, because nothing is gained by drawing the same frame twice.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let changed = self.advance(now);
+        if changed && now >= self.next_present {
+            self.next_present = (self.next_present + Duration::from_micros(16_667)).max(now);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(1)));
     }
 }
 
@@ -2888,30 +2913,47 @@ impl App {
     // top the sound back up to AUDIO_LATENCY_MS, which is what keeps the
     // emulator running at exactly the speed of the sound card's clock rather
     // than the speed of the monitor.
-    fn frames_due(&self) -> usize {
+    fn frames_due(&mut self, now: Instant) -> usize {
         if self.paused || self.rewinding {
             return 0;
         }
         if self.fast {
             return FAST_FORWARD;
         }
-        match &self.audio {
-            Some(audio) => {
-                let cap = audio.rate as usize / 5;
-                let target = audio.rate as usize * AUDIO_LATENCY_MS / 1000 * 2;
-                let queued = cap - audio.ring.slots();
-                // Whole frames only; the remainder is picked up next time.
-                target.saturating_sub(queued) * CLOCK as usize
-                    / (70224 * 2 * audio.rate as usize)
-            }
-            // No sound device, so there is no clock to follow but the monitor's.
-            // This is the one path where the emulator's speed is whatever the
-            // display's refresh rate happens to be.
-            None => 1,
+        if let Some(audio) = &self.audio {
+            let cap = audio.rate as usize / 5;
+            let target = audio.rate as usize * AUDIO_LATENCY_MS / 1000 * 2;
+            let queued = cap - audio.ring.slots();
+            // Whole frames only; the remainder is picked up next time.
+            return target.saturating_sub(queued) * CLOCK as usize
+                / (70224 * 2 * audio.rate as usize);
         }
+        // With no sound device there is no crystal to follow, so follow the
+        // wall clock instead.  A frame is 70224 cycles of a 4.194304 MHz clock,
+        // which is 16.742 ms -- 59.727 Hz, and emphatically not 60.
+        let mut due = 0;
+        while now >= self.next_frame && due < FAST_FORWARD {
+            self.next_frame += Duration::from_nanos(70224 * 1_000_000_000 / CLOCK as u64);
+            due += 1;
+        }
+        // Coming back from a stall, give up on the frames that were missed
+        // rather than sprinting through them.
+        if now > self.next_frame + Duration::from_millis(250) {
+            self.next_frame = now;
+        }
+        due
     }
 
-    fn advance(&mut self) {
+    // Run the machine forward by whatever is due, hand the sound over, and save
+    // the cartridge if it asked.  This is called from `about_to_wait` -- not
+    // from the redraw handler -- so that the game keeps its own time whatever
+    // the display is doing.  Emulating inside the redraw handler tied the speed
+    // of the game to the compositor: on a 144 Hz monitor with no sound device it
+    // ran at 144 frames a second, and behind another window, where a compositor
+    // stops asking for frames at all, it slowed to a crawl with the music still
+    // playing.
+    fn advance(&mut self, now: Instant) -> bool {
+        let due = self.frames_due(now);
         self.phase = self.phase.wrapping_add(1);
         self.toast_left = self.toast_left.saturating_sub(1);
 
@@ -2920,7 +2962,7 @@ impl App {
             self.gb.sram_dirty = true;
         }
 
-        for _ in 0..self.frames_due() {
+        for _ in 0..due {
             self.apply_keys();
             self.gb.run_until_present();
             self.since_snapshot += 1;
@@ -2969,6 +3011,7 @@ impl App {
                 eprintln!("could not write rom.sav");
             }
         }
+        due > 0 || self.paused || self.rewinding || self.toast_left > 0
     }
 
     fn present(&mut self) {
@@ -2988,7 +3031,7 @@ impl App {
             if let Err(e) = pixels.render() {
                 eprintln!("render: {e}");
             }
-            window.request_redraw();
+            let _ = window;
         }
     }
 }
@@ -3120,6 +3163,8 @@ fn main() {
         slots: [const { None }; 4],
         rewind: VecDeque::with_capacity(REWIND_STATES),
         since_snapshot: 0,
+        next_frame: Instant::now(),
+        next_present: Instant::now(),
         toast: String::new(),
         toast_left: 0,
         shots: 0,
