@@ -2,7 +2,7 @@
 """Build the headless harness from rs-pokegb's own source.
 
 The point of generating rather than forking: the harness runs the *shipping*
-emulator, byte for byte, with six one-line hooks spliced in.  If src/main.rs
+emulator, byte for byte, with ten one-line hooks spliced in.  If src/main.rs
 changes shape enough that a splice no longer matches, this fails loudly
 instead of quietly verifying stale code.
 """

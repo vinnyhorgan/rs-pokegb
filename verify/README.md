@@ -310,13 +310,19 @@ number and reaches `GB_sb_hit[3]`, which this table calls zero. Counts over the
 | duty step walked back by an NRx4 write | 0 (its outer test is reached twice) |
 | NR10 written mid-sweep-calculation | 0 |
 
-Everything with a nonzero count is implemented. The four zeroes were read as
-"feature not required to run Pokémon Blue" and left out. **That conclusion does
-not hold**: on `walk.txt` the counts come out 1/1/3/147/1222/282/2/11/1 across
-indices 2,3,5,10,11,12,13,14,15 -- index 3 is nonzero, and it is exactly where
-the APU streams now diverge. The omissions need re-deciding against a tape that
-plays the game. The counters are `GB_sb_hit[]` in the patch; run the tester with
-`SB_HITS=1` to print them.
+Everything with a nonzero count above is implemented. The four zeroes were
+originally read as "feature not required to run Pokémon Blue" and left out, and
+that reasoning was wrong, because `input.txt` is not the game: on `walk.txt` the
+counts come out 1/1/3/147/1222/282/2/11/1 across indices 2,3,5,10,11,12,13,14,15,
+and index 3 -- the wave channel latching NR30's own address a cycle after a read
+-- fires there and was zero here. It is implemented now, in `apu_write`'s NR30
+arm; the divergence it used to cause is gone. Over the whole of `walk.txt` all
+1,532,747 overlapping APU events agree in kind, channel and value, and 1,532,745
+of them on the tick as well, so whatever else in this table is still missing is
+not reached by the game either. The table itself is left as an `input.txt`
+measurement, and labelled as one, rather than re-run: it is a record of how the
+question was answered badly. The counters are `GB_sb_hit[]` in the patch; run
+the tester with `SB_HITS=1` to print them.
 
 ## Patching SameBoy
 
@@ -349,7 +355,7 @@ cd SameBoy && git apply /path/to/rs-pokegb/verify/sameboy.patch && make tester
 ## How the harness is built
 
 `mkharness.py` slices `src/main.rs` — the shipping emulator, unmodified — from
-its first constant to the winit `App`, appends the audio section, splices in seven
+its first constant to the winit `App`, appends the audio section, splices in ten
 one-line hooks, and bolts on `harness_tail.rs` in place of the window and the
 audio device. `PG_SAV` starts it from a battery save and `PG_DUMP=<frames>`
 prints those screens as shade digits, which is how a scenario that is not in
