@@ -2973,6 +2973,8 @@ impl Gb {
             self.apu.divider = self.apu.divider.wrapping_add(1);
         }
 
+        // 64 Hz: the envelopes.  The countdown is what makes an envelope with a
+        // period of, say, 3 step once every three of these rather than every one.
         if self.apu.divider & 7 == 7 {
             for i in 0..2 {
                 if !self.apu.square[i].env.clock {
@@ -2995,6 +2997,8 @@ impl Gb {
             self.apu_tick_noise_envelope();
         }
 
+        // 256 Hz: every channel with its length counter enabled counts down,
+        // and switches itself off when it reaches zero.
         if self.apu.divider & 1 == 1 {
             for i in 0..2 {
                 if self.apu.square[i].length_enabled && self.apu.square[i].pulse_length != 0 {
@@ -3021,6 +3025,7 @@ impl Gb {
             }
         }
 
+        // 128 Hz: the sweep.
         if self.apu.divider & 3 == 3 {
             self.apu.sweep_countdown = (self.apu.sweep_countdown + 1) & 7;
             self.apu_trigger_sweep();
@@ -3084,6 +3089,12 @@ impl Gb {
         }
     }
 
+    // The sweep slides channel 1's frequency by a fraction of itself every few
+    // 128 Hz ticks.  If the slide would push it past the 11 bits the register
+    // holds, the channel switches off instead of wrapping -- which is a real
+    // effect games use deliberately, and which needs the shadow copy below,
+    // because the check runs against the sweep's own copy of the frequency
+    // rather than against what is in NR13/NR14.
     fn apu_trigger_sweep(&mut self) {
         let nr10 = self.io[NR10];
         if nr10 & 0x70 == 0 || self.apu.sweep_countdown != 7 {
@@ -3646,10 +3657,16 @@ impl Gb {
 
     // Mix the four DACs the way SameBoy does, average over each output sample,
     // high-pass, and hand it to the audio thread.
+    // Mixing.  NR51 says which of the four channels reaches which speaker and
+    // NR50 sets each speaker's master volume; the result is averaged over every
+    // T-cycle since the last sample was taken, so the output is a proper
+    // downsample rather than a snapshot, and then run through a high-pass filter
+    // to remove the DC offset a real Game Boy's output capacitor removes.
     fn apu_output(&mut self) {
         let nr50 = self.io[NR50];
         for ch in 0..4 {
             if self.apu_dac(ch) {
+                // The converter is inverted: 0 is the loudest, 15 the quietest.
                 let level = 15 - 2 * self.apu.samples[ch] as i32;
                 if self.io[NR51] & (0x10 << ch) != 0 {
                     self.apu.sum[0] += (level * ((nr50 >> 4 & 7) as i32 + 1)) as f32;
@@ -3685,6 +3702,11 @@ impl Gb {
 
 
 // Opens the default output device and hands the APU a ring buffer feeding it.
+// The emulator runs in the window's thread and the sound card pulls from its
+// own, so they meet in a lock-free ring: `apu_output` pushes samples in, the
+// callback below pops them out.  How full it is also paces the emulator -- see
+// RedrawRequested above.  Everything here returns None rather than failing, so
+// a machine with no sound device still runs the game.
 fn audio_start(apu: &mut Apu) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_output_device()?;
