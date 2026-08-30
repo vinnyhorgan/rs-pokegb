@@ -1554,7 +1554,6 @@ name = "rs-pokegb"
 version = "0.1.0"
 dependencies = [
  "cpal",
- "memmap2",
  "pixels",
  "rtrb",
  "winit",

@@ -16,7 +16,6 @@ s = open(SRC).read()
 # keep the emulator, drop the window: from the first constant to the winit App,
 # then everything from the audio banner on
 s = s[s.index('const F_MASK'):]
-s = s.replace('extram: MmapMut,', 'extram: Vec<u8>,').replace('extram: MmapMut)', 'extram: Vec<u8>)')
 # The audio banner has to be found by name: a second `// =====` rule anywhere
 # above it would splice the window code straight back in, silently.
 AUDIO = '// =============================================================================\n// Audio.'

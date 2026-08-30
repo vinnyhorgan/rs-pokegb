@@ -79,9 +79,9 @@
 // how, and `plan.md` section 4.1 is a list of changes that were obviously right
 // and measurably did nothing.
 
-use memmap2::MmapMut;
 use pixels::{Pixels, SurfaceTexture};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, Write};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -259,10 +259,12 @@ struct Gb {
     rom: Vec<u8>,
     rom1: usize,
     // Save memory, 32 KB in four banks, living on the cartridge behind a
-    // battery.  It is memory-mapped from `rom.sav`, so the file *is* the save:
-    // writes reach the disk without this ever calling save().
-    extram: MmapMut,
+    // battery.  The emulator only ever touches the bytes; getting them to and
+    // from `rom.sav` is the window layer's job, and `sram_dirty` is how it is
+    // told there is something to write.
+    extram: Vec<u8>,
     extrambank: usize,
+    sram_dirty: bool,
 
     // --- memory -----------------------------------------------------------
     // The hardware registers, 0xFE00..=0xFFFF flattened: sprite table, control
@@ -450,12 +452,13 @@ impl Gb {
     // entry point.  `sp: 65534` is 0xFFFE, the top of the fast scratch memory,
     // where the boot ROM leaves the stack.  The rest is zero because the
     // verification harness overwrites it from a real machine's state anyway.
-    fn new(rom: Vec<u8>, extram: MmapMut) -> Gb {
+    fn new(rom: Vec<u8>, extram: Vec<u8>) -> Gb {
         Gb {
             rom,
             rom1: 0,
             extram,
             extrambank: 0,
+            sram_dirty: false,
             io: [0; 512],
             video_ram: [0; 8192],
             work_ram: [0; 8192],
@@ -825,6 +828,7 @@ impl Gb {
                 let a = self.extrambank + (a & 8191);
                 if write {
                     self.extram[a] = val;
+                    self.sram_dirty = true;
                 }
                 self.extram[a]
             }
@@ -2441,6 +2445,7 @@ struct App {
     alt: bool,
     fast: bool,
     _audio: Option<cpal::Stream>,
+    sav: File,
 }
 
 impl ApplicationHandler for App {
@@ -2547,6 +2552,17 @@ impl ApplicationHandler for App {
                 for _ in 0..frames {
                     self.gb.run_until_present();
                 }
+                // The game writes save RAM only when it is actually saving, so
+                // this fires a handful of times per save and never otherwise.
+                if self.gb.sram_dirty {
+                    self.gb.sram_dirty = false;
+                    let ok = self.sav.rewind().is_ok()
+                        && self.sav.write_all(&self.gb.extram).is_ok()
+                        && self.sav.set_len(32768).is_ok();
+                    if !ok {
+                        eprintln!("could not write rom.sav");
+                    }
+                }
                 if let (Some(pixels), Some(window)) = (&mut self.pixels, &self.window) {
                     for (dst, src) in pixels.frame_mut().as_chunks_mut::<4>().0.iter_mut().zip(&self.gb.screen) {
                         dst.copy_from_slice(&src.to_le_bytes());
@@ -2567,13 +2583,15 @@ fn main() {
     // No boot ROM: `Gb::new` starts the machine in the state a real one is in
     // by the time the logo has scrolled and control reaches 0x100.
     let rom = fs::read("rom.gb").expect("no rom.gb in the working directory");
-    // The save file is mapped rather than read, so the cartridge's RAM writes
-    // land in it as they happen and there is nothing to flush on exit.
+    // The cartridge's battery-backed RAM lives in rom.sav.  A file that does not
+    // exist yet, or is the wrong length, is padded with zeros -- the same bytes
+    // an empty save has always started from here -- and Blue's own checksum then
+    // fails and it offers a new game.
     let sav = OpenOptions::new()
         .read(true).write(true).create(true).truncate(false)
         .open("rom.sav").unwrap();
-    sav.set_len(32768).unwrap();
-    let extram = unsafe { MmapMut::map_mut(&sav) }.unwrap();
+    let mut extram = fs::read("rom.sav").unwrap_or_default();
+    extram.resize(32768, 0);
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -2583,7 +2601,7 @@ fn main() {
     // toggle, and C only picks which palettes get drawn.
     gb.sgb.on = true;
     let audio = audio_start(&mut gb.apu);
-    let mut app = App { gb, window: None, pixels: None, alt: false, fast: false, _audio: audio };
+    let mut app = App { gb, window: None, pixels: None, alt: false, fast: false, _audio: audio, sav };
     event_loop.run_app(&mut app).unwrap();
 }
 
