@@ -102,19 +102,43 @@ and shows how to reproduce them:
 verify/run.sh /path/to/patched/SameBoy
 ```
 
-## Building
+## Playing
 
 ```
 cargo build --release
+./target/release/rs-pokegb pokemon-blue.gb
 ```
 
-Put Pokémon Blue next to the binary as `rom.gb`; the save file is `rom.sav`.
+With no argument it looks for `rom.gb` in the working directory. The battery
+save is the ROM's name with `.sav` instead, written the moment the game writes
+it.
+
+There are no settings, no config file and no key rebinding. **Escape** brings up
+a pause screen that lists every key there is, which is the whole of the manual:
 
 | | |
 |---|---|
 | W A S D | d-pad |
-| J / K | A / B |
+| K / J | A / B |
 | Enter / Backspace | Start / Select |
-| Left Shift | 5× speed while held |
+| Left Shift | 5× speed while held, muted |
+| I / U | turbo A / B while held, 15 presses a second |
+| Q | rewind, 6× backwards through the last 20 seconds |
+| F1 – F4 | save state |
+| 1 – 4 | load state |
+| Escape | pause |
+| F12 | screenshot, as a 4× PNG beside the ROM |
+| Ctrl+R | reset |
 | Alt+Enter | fullscreen |
 | C | Super Game Boy colours on/off |
+
+Save states live in memory and are gone when the window closes; the cartridge's
+own battery save is the one that persists. The game pauses when the window
+loses focus — a window manager stops asking a hidden window for frames, which
+stops the event loop, so a backgrounded emulator cannot keep time however it is
+written. Pausing makes that a decision rather than a glitch.
+
+`Gb` is one flat struct of plain data, which is why a save state is
+`gb.clone()` and rewind is a ring of them. `PG_STATETEST` in the harness checks
+that the clone is complete: it saves, runs 240 frames, restores, runs them
+again, and compares every frame of both.

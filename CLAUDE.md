@@ -88,7 +88,21 @@ any difference, so they are safe to trust in a script.
 - **The window, the input handling and the frame loop are measured by nothing.**
   mkharness drops them, so no tape can fail on them. `verify/build.sh` at least
   compiles them now; that is the whole of their coverage, and a behaviour change
-  there has to be checked by running the emulator by hand.
+  there has to be checked by running the emulator by hand. The one exception is
+  `PG_STATETEST`, which checks the property save states and rewind rest on --
+  that `Gb: Clone` copies the whole machine.
+- **The emulator keeps its own time, in `about_to_wait`, not in the redraw
+  handler.** winit's event loop stops going round entirely when the window stops
+  receiving frame callbacks -- measured at two iterations per two seconds
+  against nine thousand -- so anything paced off redraws runs at the monitor's
+  refresh rate at best and stops at worst. Losing focus pauses the game for the
+  same reason. Do not move emulation back into `RedrawRequested`.
+- **Running the emulator from an agent shell will not show you the play
+  experience.** The window opens but never becomes visible, so the loop stalls
+  after about two seconds and the game runs at a couple of frames a second.
+  Screenshots of the overlay can be got by rendering into a buffer and writing a
+  PNG from `about_to_wait`; the feel of the thing cannot, and has to be checked
+  by a human running it.
 - **`mkharness.py` splices by exact string match.** A `str.replace` that does not
   match produces a harness missing the hook, and the symptom is an instrument
   that simply never fires. Every splice asserts; keep it that way.
