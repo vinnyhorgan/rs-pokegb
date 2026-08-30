@@ -2783,23 +2783,28 @@ impl App {
         }
     }
 
-    // Text with a one-pixel drop shadow, so it stays legible over both a dark
-    // cave and a white menu without anything having to know which it is over.
-    fn text(buf: &mut [u8], x: i32, y: i32, s: &str, c: [u8; 3]) {
-        for pass in 0..2 {
-            let (ox, oy, col) = if pass == 0 { (1, 1, [0, 0, 0]) } else { (0, 0, c) };
-            for (i, ch) in s.bytes().enumerate() {
-                let g = FONT[(ch.clamp(32, 126) - 32) as usize];
-                for (row, bits) in g.iter().enumerate() {
-                    for col_i in 0..GLYPH_W {
-                        if bits >> col_i & 1 != 0 {
-                            let px = x + i as i32 * ADVANCE + col_i + ox;
-                            Self::dot(buf, px, y + row as i32 + oy, col);
-                        }
+    fn glyphs(buf: &mut [u8], x: i32, y: i32, s: &str, c: [u8; 3]) {
+        for (i, ch) in s.bytes().enumerate() {
+            let g = FONT[(ch.clamp(32, 126) - 32) as usize];
+            for (row, bits) in g.iter().enumerate() {
+                for col in 0..GLYPH_W {
+                    if bits >> col & 1 != 0 {
+                        Self::dot(buf, x + i as i32 * ADVANCE + col, y + row as i32, c);
                     }
                 }
             }
         }
+    }
+
+    // Text with a one-pixel drop shadow, so it stays legible over both a dark
+    // cave and a white menu without anything having to know which it is over.
+    // Inside a label there is nothing to stay legible against -- the panel is
+    // already almost black -- so `label` draws the glyphs alone.  It has to: a
+    // shadow that cannot be seen still takes up a pixel, and reserving room for
+    // it is what pushed every label one pixel up and to the left.
+    fn text(buf: &mut [u8], x: i32, y: i32, s: &str, c: [u8; 3]) {
+        Self::glyphs(buf, x + 1, y + 1, s, [0, 0, 0]);
+        Self::glyphs(buf, x, y, s, c);
     }
 
     fn text_w(s: &str) -> i32 {
@@ -2827,21 +2832,22 @@ impl App {
         if bot < 0 { (0, 0) } else { (top, bot) }
     }
 
-    // How big the box round a label is: the ink, the drop shadow one pixel below
-    // and right of it, and PAD on every side.
+    // How big the box round a label is: exactly the ink, with PAD on each side.
     fn label_size(s: &str) -> (i32, i32) {
         let (top, bot) = Self::ink_rows(s);
-        (Self::text_w(s) + 1 + 2 * PAD, bot - top + 2 + 2 * PAD)
+        (Self::text_w(s) + 2 * PAD, bot - top + 1 + 2 * PAD)
     }
 
     // A label in a box, positioned by the box's top-left corner.  The text is
-    // shifted up by however many rows of the cell it does not use, so that the
-    // padding comes out equal on all four sides whatever the string is.
+    // shifted up by however many rows of the glyph cell it does not use, so that
+    // the gap comes out as exactly PAD on all four sides whatever the string is
+    // -- capitals, which never touch the descender rows, and `>` and `<`, which
+    // only touch the middle five.
     fn label(buf: &mut [u8], x: i32, y: i32, s: &str, c: [u8; 3]) {
         let (w, h) = Self::label_size(s);
         let (top, _) = Self::ink_rows(s);
         Self::box_fill(buf, x, y, w, h, PANEL);
-        Self::text(buf, x + PAD, y + PAD - top, s, c);
+        Self::glyphs(buf, x + PAD, y + PAD - top, s, c);
     }
 
     fn say(&mut self, msg: impl Into<String>) {
@@ -2876,11 +2882,42 @@ impl App {
             ("CTRL+R", "RESET"),
             ("ESC", "RESUME"),
         ];
-        Self::text(buf, (160 - Self::text_w("PAUSED")) / 2, 1, "PAUSED", INK);
+        // Lay the whole thing out from what it actually contains, and centre
+        // that, rather than from numbers picked by eye.  The columns were hard
+        // coded before, which left the block against the left edge with a
+        // three-character gap on the right, and one pixel of margin above it
+        // against eight below.
+        //
+        // Every string here is capitals and digits, so all of them ink from the
+        // top row of the cell; the rows are drawn on a fixed baseline rather
+        // than shifted per string, which is what keeps them level when one of
+        // them is a Q and drops below the line.
+        // Nine rather than eight so that the block comes to an even width and
+        // the two side margins land on the same number; a pixel of gutter is
+        // free and an off-centre panel is not.
+        const GUTTER: i32 = 9;
+        const TITLE_GAP: i32 = 5;
+        const TITLE: &str = "PAUSED";
+
+        let keys_w = KEYS.iter().map(|(k, _)| Self::text_w(k)).max().unwrap();
+        let what_w = KEYS.iter().map(|(_, w)| Self::text_w(w)).max().unwrap();
+        // One more than the ink each way, for the drop shadow, which over the
+        // dimmed game is visible and so counts towards the block.
+        let block_w = keys_w + GUTTER + what_w + 1;
+        let x = (160 - block_w) / 2;
+
+        let (title_top, title_bot) = Self::ink_rows(TITLE);
+        let title_h = title_bot - title_top + 2;
+        let last = KEYS[KEYS.len() - 1];
+        let last_bot = Self::ink_rows(last.0).1.max(Self::ink_rows(last.1).1);
+        let rows_h = (KEYS.len() as i32 - 1) * LINE + last_bot + 2;
+        let y = (144 - (title_h + TITLE_GAP + rows_h)) / 2;
+
+        Self::text(buf, (160 - (Self::text_w(TITLE) + 1)) / 2, y - title_top, TITLE, INK);
         for (i, (key, what)) in KEYS.iter().enumerate() {
-            let y = 12 + i as i32 * LINE;
-            Self::text(buf, 5, y, key, KEYCAP);
-            Self::text(buf, 5 + 8 * ADVANCE, y, what, [230, 230, 230]);
+            let row = y + title_h + TITLE_GAP + i as i32 * LINE;
+            Self::text(buf, x, row, key, KEYCAP);
+            Self::text(buf, x + keys_w + GUTTER, row, what, [230, 230, 230]);
         }
     }
 
