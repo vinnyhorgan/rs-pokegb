@@ -3407,7 +3407,11 @@ impl App {
         // at exactly that multiple.  Popping once per turn of the loop instead
         // ran it back at a thousand frames a second and emptied the whole
         // twenty-second history in a fifth of a second.
-        if self.rewinding {
+        // Not while paused: `frames_due` already refuses to run the game
+        // forward on the pause screen, and running it *backwards* there --
+        // invisibly, under the panel, draining the history as it went -- was
+        // the one direction that was still allowed.
+        if self.rewinding && !self.paused {
             for _ in 0..real {
                 let Some(state) = self.rewind.pop_back() else { break };
                 self.gb.clone_from(&state);
