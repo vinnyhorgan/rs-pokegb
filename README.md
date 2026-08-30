@@ -98,7 +98,7 @@ measurement that separates the two emulators. The screen was the last to fall,
 replacing the renderer with SameBoy's own machine: a seven-state fetcher and
 two pixel FIFOs, stepped one dot at a time. `verify/tas/README.md` has the
 movie, the replay, and the analysis; `plan.md` §4 has the six faults it came
-down through and the ten things that were tried and did nothing.
+down through and the dozen things that were tried and did nothing.
 
 `verify/README.md` explains the two comparisons, accounts for every difference,
 and shows how to reproduce them:
@@ -155,4 +155,6 @@ lists are written down once and the reader and the writer are generated from
 them, so they cannot drift apart — and `PG_STATETEST` in the harness catches a
 field left off a list entirely: it saves, runs 240 frames, then restores both a
 clone and a state file into the machine that ran on, runs 240 frames from each,
-and compares every one against the original.
+and compares every one against the original — the picture and the sound both, so
+that an APU field, whose state never reaches anything the CPU or the panel can
+see, is covered as well.
